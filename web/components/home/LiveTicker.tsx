@@ -1,17 +1,18 @@
 "use client";
 
-import { Flame, Rocket, ShieldCheck } from "lucide-react";
+import { Rocket } from "lucide-react";
 import Link from "next/link";
 import type { ActivityItem } from "@eq/shared";
 import { CoinAvatar } from "@/components/CoinAvatar";
 import { useActivity } from "@/lib/api";
 import { amount, short, usd } from "@/lib/format";
+import { BurnIcon, RefundIcon } from "@/components/icons";
 
 function Item({ it }: { it: ActivityItem }) {
   if (it.type === "burn")
     return (
       <Link href={`/coin/${it.data.coin}`} className="inline-flex items-center gap-2 text-xs text-muted hover:text-fg">
-        <Flame className="size-3.5 text-burn" />
+        <BurnIcon className="size-3.5 text-burn" />
         Bought back <span className="num text-fg">{usd(it.data.spentUsd)}</span> of
         <CoinAvatar mint={it.data.coin} symbol={it.data.symbol ?? ""} image={it.data.image} size={16} />
         <span className="text-fg">${it.data.symbol}</span> and burned it
@@ -20,7 +21,7 @@ function Item({ it }: { it: ActivityItem }) {
   if (it.type === "payout")
     return (
       <Link href={`/coin/${it.data.coin}`} className="inline-flex items-center gap-2 text-xs text-muted hover:text-fg">
-        <ShieldCheck className="size-3.5 text-shield" />
+        <RefundIcon className="size-3.5 text-shield" />
         Refunded <span className="num text-fg">{amount(it.data.amountUi)} {it.data.quoteSymbol}</span> to <span className="font-mono">{short(it.data.wallet)}</span> on
         <span className="text-fg">${it.data.symbol}</span>
         {!it.data.full && <span className="text-gold">· partial</span>}

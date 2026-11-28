@@ -10,7 +10,6 @@
   },
   "dependencies": {
     "@eq/shared": "workspace:*",
-    "@react-three/fiber": "9.8.2",
     "@solana/wallet-adapter-base": "^0.9.28",
     "@solana/wallet-adapter-react": "^0.15.40",
     "@solana/web3.js": "^1.98.4",
@@ -21,15 +20,13 @@
     "lucide-react": "^1.82.0",
     "next": "16.4.6",
     "react": "19.3.1",
-    "react-dom": "19.3.1",
-    "three": "0.187.0"
+    "react-dom": "19.3.1"
   },
   "devDependencies": {
     "@tailwindcss/postcss": "^4.3.5",
     "@types/node": "^22.10.0",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
-    "@types/three": "0.187.0",
     "tailwindcss": "^4.3.5",
     "typescript": "5.9.3"
   }

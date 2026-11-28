@@ -1,7 +1,7 @@
 "use client";
 
 import clsx from "clsx";
-import { Bell, CheckCircle2, Clock3, Flame, PieChart, ShieldCheck, Wallet } from "lucide-react";
+import { Bell, CheckCircle2, Clock3, PieChart, Wallet } from "lucide-react";
 import Link from "next/link";
 import { useState } from "react";
 import { CoinAvatar } from "@/components/CoinAvatar";
@@ -11,6 +11,7 @@ import { useWalletModal } from "@/components/wallet/WalletModal";
 import { useClaims, useNotifications, usePositions, useWalletPayouts } from "@/lib/api";
 import { ago, amount, usd } from "@/lib/format";
 import { useAddress } from "@/lib/wallet";
+import { BurnIcon, RefundIcon } from "@/components/icons";
 
 function Connect() {
   const { open } = useWalletModal();
@@ -19,7 +20,7 @@ function Connect() {
       <div className="absolute -top-24 left-1/2 -translate-x-1/2 size-72 rounded-full bg-shield/10 blur-3xl" />
       <div className="relative">
         <div className="mx-auto grid place-items-center size-12 rounded-2xl bg-shield-soft text-shield">
-          <ShieldCheck className="size-5" />
+          <RefundIcon className="size-5" />
         </div>
         <h2 className="mt-5 text-xl font-medium tracking-tight">Connect to see your refunds</h2>
         <p className="mt-2 text-sm text-muted max-w-md mx-auto">
@@ -121,7 +122,7 @@ export function PortfolioView() {
                 })}
               </div>
             ) : (
-              <Empty icon={<ShieldCheck className="size-4" />} title="No insured losses" body="If you sell a coin for less than you paid, the difference shows up here and is refunded from that coin's insurance pool." />
+              <Empty icon={<RefundIcon className="size-4" />} title="No insured losses" body="If you sell a coin for less than you paid, the difference shows up here and is refunded from that coin's insurance pool." />
             ))}
 
           {tab === "positions" &&
@@ -151,7 +152,7 @@ export function PortfolioView() {
                           <span className="inline-flex items-center gap-1">
                             {p.realizedUsd >= 0 ? "+" : ""}
                             {usd(p.realizedUsd)}
-                            {p.realizedUsd < 0 ? <ShieldCheck className="size-3 text-shield" /> : p.realizedUsd > 0 ? <Flame className="size-3 text-burn" /> : null}
+                            {p.realizedUsd < 0 ? <RefundIcon className="size-3 text-shield" /> : p.realizedUsd > 0 ? <BurnIcon className="size-3 text-burn" /> : null}
                           </span>
                         </td>
                       </tr>
@@ -194,7 +195,7 @@ export function PortfolioView() {
               notes.data.map((n) => (
                 <Link key={n.id} href={`/coin/${n.coin}`} className="block px-4 py-3 border-b border-line last:border-0 hover:bg-white/[0.015]">
                   <div className="flex items-center gap-2">
-                    {n.kind === "refund_full" ? <CheckCircle2 className="size-3.5 text-shield" /> : n.kind === "refund_partial" ? <Clock3 className="size-3.5 text-gold" /> : <ShieldCheck className="size-3.5 text-shield" />}
+                    {n.kind === "refund_full" ? <CheckCircle2 className="size-3.5 text-shield" /> : n.kind === "refund_partial" ? <Clock3 className="size-3.5 text-gold" /> : <RefundIcon className="size-3.5 text-shield" />}
                     <span className="text-[13px] font-medium truncate">{n.title}</span>
                     <span className="ml-auto text-[11px] text-faint">{ago(n.ts)}</span>
                   </div>

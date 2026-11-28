@@ -1,5 +1,6 @@
-import { ArrowRight, Coins, Flame, ShieldCheck } from "lucide-react";
+import { ArrowRight, Coins } from "lucide-react";
 import Link from "next/link";
+import { BurnIcon, RefundIcon } from "@/components/icons";
 
 /** Fee → split → the two mechanisms, as three connected cards. */
 export function HowStrip() {
@@ -31,7 +32,7 @@ export function HowStrip() {
         <div className="surface p-5 relative overflow-hidden">
           <div className="absolute -top-16 -right-10 size-40 rounded-full bg-burn/10 blur-3xl" />
           <div className="grid place-items-center size-9 rounded-xl bg-burn-soft text-burn">
-            <Flame className="size-4" />
+            <BurnIcon className="size-4" />
           </div>
           <div className="mt-4 text-[15px] font-medium">Equalizer</div>
           <p className="mt-1.5 text-[13px] text-muted leading-relaxed">
@@ -42,7 +43,7 @@ export function HowStrip() {
         <div className="surface p-5 relative overflow-hidden">
           <div className="absolute -top-16 -right-10 size-40 rounded-full bg-shield/10 blur-3xl" />
           <div className="grid place-items-center size-9 rounded-xl bg-shield-soft text-shield">
-            <ShieldCheck className="size-4" />
+            <RefundIcon className="size-4" />
           </div>
           <div className="mt-4 text-[15px] font-medium">Insurance</div>
           <p className="mt-1.5 text-[13px] text-muted leading-relaxed">

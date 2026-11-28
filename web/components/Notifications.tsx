@@ -1,20 +1,21 @@
 "use client";
 
 import { useQueryClient } from "@tanstack/react-query";
-import { Bell, CheckCircle2, Clock3, ShieldCheck } from "lucide-react";
+import { Bell, CheckCircle2, Clock3, Rocket } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { client, useNotifications } from "@/lib/api";
 import { ago } from "@/lib/format";
 import { useAddress } from "@/lib/wallet";
 import { Empty } from "./ui";
+import { BurnIcon, RefundIcon } from "@/components/icons";
 
 const icon = {
   refund_full: <CheckCircle2 className="size-4 text-shield" />,
   refund_partial: <Clock3 className="size-4 text-gold" />,
-  claim_queued: <ShieldCheck className="size-4 text-shield" />,
-  burn: <ShieldCheck className="size-4 text-burn" />,
-  launch: <ShieldCheck className="size-4 text-muted" />,
+  claim_queued: <RefundIcon className="size-4 text-shield" />,
+  burn: <BurnIcon className="size-4 text-burn" />,
+  launch: <Rocket className="size-4 text-muted" />,
 };
 
 /** The bell: refunds sent (in full or in part) and losses queued for this wallet. */

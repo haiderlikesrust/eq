@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowUpRight, Flame, ShieldCheck, Vault } from "lucide-react";
+import { ArrowUpRight, Vault } from "lucide-react";
 import Link from "next/link";
 import { explorer } from "@eq/shared";
 import { useRuntime } from "@/app/providers";
@@ -10,6 +10,7 @@ import { QuoteChip } from "@/components/QuoteChip";
 import { Skeleton } from "@/components/ui";
 import { useBurns, useCoins, usePayouts, useStats } from "@/lib/api";
 import { ago, amount, short, usd } from "@/lib/format";
+import { BurnIcon, RefundIcon } from "@/components/icons";
 
 /** The one treasury wallet: every pool's fee claimer, the Equalizer's buyer and the insurance payer. */
 export function TreasuryView() {
@@ -60,7 +61,7 @@ export function TreasuryView() {
         <div className="surface p-5 relative overflow-hidden">
           <div className="absolute -top-20 -right-16 size-48 rounded-full bg-burn/[0.07] blur-3xl" />
           <div className="flex items-center gap-2.5">
-            <div className="grid place-items-center size-8 rounded-lg bg-burn-soft text-burn"><Flame className="size-4" /></div>
+            <div className="grid place-items-center size-8 rounded-lg bg-burn-soft text-burn"><BurnIcon className="size-4" /></div>
             <div className="text-[15px] font-medium">Equalizer, all coins</div>
           </div>
           <div className="mt-5 grid grid-cols-3 gap-4">
@@ -72,7 +73,7 @@ export function TreasuryView() {
         <div className="surface p-5 relative overflow-hidden">
           <div className="absolute -top-20 -right-16 size-48 rounded-full bg-shield/[0.07] blur-3xl" />
           <div className="flex items-center gap-2.5">
-            <div className="grid place-items-center size-8 rounded-lg bg-shield-soft text-shield"><ShieldCheck className="size-4" /></div>
+            <div className="grid place-items-center size-8 rounded-lg bg-shield-soft text-shield"><RefundIcon className="size-4" /></div>
             <div className="text-[15px] font-medium">Insurance, all coins</div>
           </div>
           <div className="mt-5 grid grid-cols-3 gap-4">
@@ -118,7 +119,7 @@ export function TreasuryView() {
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         <div className="surface overflow-hidden">
-          <div className="px-4 h-12 flex items-center gap-2 border-b border-line text-sm font-medium"><Flame className="size-4 text-burn" /> Latest buybacks</div>
+          <div className="px-4 h-12 flex items-center gap-2 border-b border-line text-sm font-medium"><BurnIcon className="size-4 text-burn" /> Latest buybacks</div>
           <div className="divide-y divide-line max-h-[420px] overflow-y-auto">
             {(burns ?? []).map((b) => (
               <Link key={b.id} href={`/coin/${b.coin}`} className="flex items-center gap-3 px-4 py-2.5 hover:bg-white/[0.015] text-[13px]">
@@ -132,7 +133,7 @@ export function TreasuryView() {
           </div>
         </div>
         <div className="surface overflow-hidden">
-          <div className="px-4 h-12 flex items-center gap-2 border-b border-line text-sm font-medium"><ShieldCheck className="size-4 text-shield" /> Latest refunds</div>
+          <div className="px-4 h-12 flex items-center gap-2 border-b border-line text-sm font-medium"><RefundIcon className="size-4 text-shield" /> Latest refunds</div>
           <div className="divide-y divide-line max-h-[420px] overflow-y-auto">
             {(payouts ?? []).map((p) => (
               <Link key={p.id} href={`/coin/${p.coin}`} className="flex items-center gap-3 px-4 py-2.5 hover:bg-white/[0.015] text-[13px]">

@@ -1,7 +1,7 @@
 "use client";
 
 import clsx from "clsx";
-import { ArrowUpRight, Flame, ShieldCheck } from "lucide-react";
+import { ArrowUpRight } from "lucide-react";
 import { useState } from "react";
 import { explorer, type CoinDetail } from "@eq/shared";
 import { useRuntime } from "@/app/providers";
@@ -9,6 +9,7 @@ import { Badge, Empty } from "@/components/ui";
 import { useBurns, useCoinClaims, useHolders, usePayouts, useTrades } from "@/lib/api";
 import { ago, amount, short, usd } from "@/lib/format";
 import { useAddress } from "@/lib/wallet";
+import { BurnIcon, RefundIcon } from "@/components/icons";
 
 type Tab = "trades" | "holders" | "buybacks" | "refunds" | "queue";
 
@@ -88,7 +89,7 @@ export function ActivityTabs({ c }: { c: CoinDetail }) {
                     <Td>{who(t.wallet)}</Td>
                     <Td>
                       {t.kind === "buyback" ? (
-                        <Badge tone="burn"><Flame className="size-3" /> Buyback</Badge>
+                        <Badge tone="burn"><BurnIcon className="size-3" /> Buyback</Badge>
                       ) : (
                         <span className={t.side === "buy" ? "text-up" : "text-down"}>{t.side === "buy" ? "Buy" : "Sell"}</span>
                       )}
@@ -101,11 +102,11 @@ export function ActivityTabs({ c }: { c: CoinDetail }) {
                         <span className="text-faint">—</span>
                       ) : t.pnlUsd < 0 ? (
                         <span className="inline-flex items-center gap-1 text-down">
-                          {usd(t.pnlUsd)} <ShieldCheck className="size-3 text-shield" />
+                          {usd(t.pnlUsd)} <RefundIcon className="size-3 text-shield" />
                         </span>
                       ) : (
                         <span className="inline-flex items-center gap-1 text-up">
-                          +{usd(t.pnlUsd)} <Flame className="size-3 text-burn" />
+                          +{usd(t.pnlUsd)} <BurnIcon className="size-3 text-burn" />
                         </span>
                       )}
                     </Td>
@@ -171,7 +172,7 @@ export function ActivityTabs({ c }: { c: CoinDetail }) {
                       {amount(b.spentUi)} {c.quote.symbol} <span className="text-faint">· {usd(b.spentUsd)}</span>
                     </Td>
                     <Td right className="num text-burn">
-                      <span className="inline-flex items-center gap-1"><Flame className="size-3" /> {amount(b.tokens)} {c.symbol}</span>
+                      <span className="inline-flex items-center gap-1"><BurnIcon className="size-3" /> {amount(b.tokens)} {c.symbol}</span>
                     </Td>
                     <Td right className="num text-muted">{usd(b.potBeforeUsd)}</Td>
                     <Td right>{txLink(b.tx)}</Td>
@@ -180,7 +181,7 @@ export function ActivityTabs({ c }: { c: CoinDetail }) {
               </tbody>
             </table>
           ) : (
-            <Empty icon={<Flame className="size-4" />} title="No buybacks yet" body="The Equalizer starts buying back as soon as a trader sells in profit and there are fees to spend." />
+            <Empty icon={<BurnIcon className="size-4" />} title="No buybacks yet" body="The Equalizer starts buying back as soon as a trader sells in profit and there are fees to spend." />
           ))}
 
         {tab === "refunds" &&
@@ -210,7 +211,7 @@ export function ActivityTabs({ c }: { c: CoinDetail }) {
               </tbody>
             </table>
           ) : (
-            <Empty icon={<ShieldCheck className="size-4" />} title="No refunds yet" body="When someone sells at a loss, their refund shows up here." />
+            <Empty icon={<RefundIcon className="size-4" />} title="No refunds yet" body="When someone sells at a loss, their refund shows up here." />
           ))}
 
         {tab === "queue" &&
@@ -240,7 +241,7 @@ export function ActivityTabs({ c }: { c: CoinDetail }) {
               </tbody>
             </table>
           ) : (
-            <Empty icon={<ShieldCheck className="size-4" />} title="Nobody is waiting" body="Every realized loss on this coin has been refunded." />
+            <Empty icon={<RefundIcon className="size-4" />} title="Nobody is waiting" body="Every realized loss on this coin has been refunded." />
           ))}
       </div>
     </div>

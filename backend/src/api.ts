@@ -156,7 +156,8 @@ export function api(engine: Engine) {
     c.json<RuntimeConfig>({
       cluster: config.cluster,
       demo: engine.demo,
-      rpc: config.browserRpc || (engine.demo ? clusters["mainnet-beta"].rpc : config.rpc),
+      // never the backend's RPC_URL: paid RPC URLs carry their access key, and this response is public
+      rpc: config.browserRpc || clusters[config.cluster].rpc,
       treasury: engine.treasury,
       startMcapUsd: START_MCAP_USD,
       graduationMcapUsd: GRADUATION_MCAP_USD,

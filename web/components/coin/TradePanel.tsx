@@ -2,7 +2,7 @@
 
 import { useQuery } from "@tanstack/react-query";
 import clsx from "clsx";
-import { Flame, Settings2, ShieldCheck } from "lucide-react";
+import { Settings2 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { NATIVE_MINT, type CoinDetail } from "@eq/shared";
 import { CoinAvatar } from "@/components/CoinAvatar";
@@ -14,6 +14,7 @@ import { client, useBalances, usePositions } from "@/lib/api";
 import { amount, fromRaw, rawToInput, toRaw, usd } from "@/lib/format";
 import { useTx } from "@/lib/tx";
 import { useAddress } from "@/lib/wallet";
+import { BurnIcon, RefundIcon } from "@/components/icons";
 
 const SLIPPAGE = [50, 100, 300, 500];
 
@@ -183,7 +184,7 @@ export function TradePanel({ c }: { c: CoinDetail }) {
 
       {pnl && (
         <div className={clsx("mt-3 rounded-xl px-3 py-2.5 text-xs leading-relaxed flex gap-2", pnl.ui < 0 ? "bg-shield-soft text-shield" : "bg-burn-soft text-burn")}>
-          {pnl.ui < 0 ? <ShieldCheck className="size-4 shrink-0" /> : <Flame className="size-4 shrink-0" />}
+          {pnl.ui < 0 ? <RefundIcon className="size-4 shrink-0" /> : <BurnIcon className="size-4 shrink-0" />}
           {pnl.ui < 0 ? (
             <span>
               This sale realizes a <b className="num">{usd(Math.abs(pnl.usd))}</b> loss. Insurance refunds it 100% to your wallet.
@@ -211,8 +212,8 @@ export function TradePanel({ c }: { c: CoinDetail }) {
       <div className="mt-4 pt-3.5 border-t border-line flex items-center justify-between text-[11px] text-faint">
         <span>3% fee per trade</span>
         <span className="flex items-center gap-3">
-          <span className="inline-flex items-center gap-1"><Flame className="size-3 text-burn" /> 50% Equalizer</span>
-          <span className="inline-flex items-center gap-1"><ShieldCheck className="size-3 text-shield" /> 50% Insurance</span>
+          <span className="inline-flex items-center gap-1"><BurnIcon className="size-3 text-burn" /> 50% Equalizer</span>
+          <span className="inline-flex items-center gap-1"><RefundIcon className="size-3 text-shield" /> 50% Insurance</span>
         </span>
       </div>
     </div>

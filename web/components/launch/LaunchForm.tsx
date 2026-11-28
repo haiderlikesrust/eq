@@ -1,26 +1,22 @@
 "use client";
 
 import clsx from "clsx";
-import { ChevronDown, Flame, GraduationCap, ImagePlus, Rocket, ShieldCheck, X } from "lucide-react";
-import dynamic from "next/dynamic";
+import { ChevronDown, GraduationCap, ImagePlus, Rocket, X } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { NATIVE_MINT, type Quote } from "@eq/shared";
 import { useRuntime } from "@/app/providers";
-import { hues } from "@/components/CoinAvatar";
+import { CoinAvatar } from "@/components/CoinAvatar";
+import { QuoteChip } from "@/components/QuoteChip";
 import { TxStatus } from "@/components/TxStatus";
-import { Button, Field, Input } from "@/components/ui";
+import { Button, Field, Input, Progress } from "@/components/ui";
 import { useWalletModal } from "@/components/wallet/WalletModal";
 import { client, useBalances, useQuotes } from "@/lib/api";
 import { amount, compact, fromRaw, toRaw, usd } from "@/lib/format";
 import { useTx } from "@/lib/tx";
 import { useAddress } from "@/lib/wallet";
 import { QuotePicker } from "./QuotePicker";
-
-const CoinScene = dynamic(() => import("@/components/three/Coin3D").then((m) => m.CoinScene), {
-  ssr: false,
-  loading: () => <div className="size-full grid place-items-center"><div className="size-40 rounded-full skeleton" /></div>,
-});
+import { BurnIcon, RefundIcon } from "@/components/icons";
 
 export function LaunchForm() {
   const router = useRouter();
@@ -193,14 +189,14 @@ export function LaunchForm() {
               </div>
             </div>
             <div className="flex gap-3">
-              <div className="grid place-items-center size-8 rounded-lg bg-burn-soft text-burn shrink-0"><Flame className="size-4" /></div>
+              <div className="grid place-items-center size-8 rounded-lg bg-burn-soft text-burn shrink-0"><BurnIcon className="size-4" /></div>
               <div>
                 <div className="text-[13px] font-medium">Half the fee → Equalizer</div>
                 <div className="text-xs text-faint mt-0.5 leading-relaxed">Buys back and burns the profit traders take out.</div>
               </div>
             </div>
             <div className="flex gap-3">
-              <div className="grid place-items-center size-8 rounded-lg bg-shield-soft text-shield shrink-0"><ShieldCheck className="size-4" /></div>
+              <div className="grid place-items-center size-8 rounded-lg bg-shield-soft text-shield shrink-0"><RefundIcon className="size-4" /></div>
               <div>
                 <div className="text-[13px] font-medium">Half the fee → Insurance</div>
                 <div className="text-xs text-faint mt-0.5 leading-relaxed">Refunds your holders&apos; realized losses, 100%.</div>
@@ -221,23 +217,26 @@ export function LaunchForm() {
       </div>
 
       <div className="lg:sticky lg:top-24">
-        <div className="relative surface overflow-hidden aspect-square">
-          <div className="absolute inset-0 hairline-grid opacity-40" />
-          <div className="absolute inset-[18%] rounded-full bg-[radial-gradient(closest-side,rgba(255,122,61,0.14),transparent)] -translate-x-[10%] blur-2xl" />
-          <div className="absolute inset-[18%] rounded-full bg-[radial-gradient(closest-side,rgba(94,234,212,0.1),transparent)] translate-x-[10%] blur-2xl" />
-          <CoinScene
-            className="absolute inset-0 cursor-grab active:cursor-grabbing"
-            front={{ kind: "image", src: preview, symbol: symbol || "TICKER", hue: hues(seed) }}
-            back={{ kind: "brand" }}
-            spin={0.6}
-            cameraZ={5.6}
-          />
-          <div className="absolute left-5 bottom-4 right-5 flex items-end justify-between pointer-events-none">
-            <div>
-              <div className="text-lg font-semibold tracking-tight">{name || "Your coin"}</div>
-              <div className="text-xs text-faint">${symbol || "TICKER"} · paired with {q?.symbol ?? "SOL"}</div>
+        <div className="eyebrow mb-2">Preview</div>
+        <div className="surface overflow-hidden">
+          <div className="relative grid place-items-center py-12 border-b border-line">
+            <div className="absolute inset-0 hairline-grid opacity-30" />
+            <CoinAvatar mint={seed} symbol={symbol || "TICKER"} image={preview ?? undefined} size={120} className="relative" />
+          </div>
+          <div className="p-5">
+            <div className="flex items-center gap-2 min-w-0">
+              <div className="text-lg font-semibold tracking-tight truncate">{name || "Your coin"}</div>
+              <QuoteChip logo={q?.logo} symbol={q?.symbol ?? "SOL"} />
             </div>
-            <div className="text-[11px] text-faint">Drag to spin</div>
+            <div className="text-xs text-faint mt-0.5">${symbol || "TICKER"}</div>
+            {description && <p className="text-[13px] text-muted mt-3 leading-relaxed line-clamp-3">{description}</p>}
+            <div className="mt-5">
+              <div className="flex justify-between text-xs text-faint num">
+                <span>Starts at ${compact(startMcapUsd)}</span>
+                <span>Graduates at ${compact(graduationMcapUsd)}</span>
+              </div>
+              <Progress value={0.02} tone="eq" height={5} className="mt-2" />
+            </div>
           </div>
         </div>
       </div>

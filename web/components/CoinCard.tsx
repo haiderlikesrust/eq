@@ -1,6 +1,6 @@
 "use client";
 
-import { Flame, GraduationCap, ShieldCheck } from "lucide-react";
+import { GraduationCap } from "lucide-react";
 import Link from "next/link";
 import { useRef } from "react";
 import type { CoinSummary } from "@eq/shared";
@@ -9,6 +9,7 @@ import { CoinAvatar } from "./CoinAvatar";
 import { QuoteChip } from "./QuoteChip";
 import { Sparkline } from "./Sparkline";
 import { Change, Progress } from "./ui";
+import { BurnIcon, RefundIcon } from "@/components/icons";
 
 /** A coin in the explorer grid, with a subtle 3D tilt that follows the cursor. */
 export function CoinCard({ c }: { c: CoinSummary }) {
@@ -73,12 +74,12 @@ export function CoinCard({ c }: { c: CoinSummary }) {
 
       <div className="mt-3.5 pt-3.5 border-t border-line grid grid-cols-2 gap-2 text-[11px]">
         <div className="flex items-center gap-1.5 min-w-0" title="Profit taken out that the Equalizer is still buying back">
-          <Flame className="size-3.5 text-burn shrink-0" />
+          <BurnIcon className="size-3.5 text-burn shrink-0" />
           <span className="text-faint">Pot</span>
           <span className="num text-muted truncate">{usd(c.potUsd)}</span>
         </div>
         <div className="flex items-center gap-1.5 min-w-0 justify-end" title="Insurance pool / refunds queued">
-          <ShieldCheck className="size-3.5 text-shield shrink-0" />
+          <RefundIcon className="size-3.5 text-shield shrink-0" />
           <span className="num text-muted truncate">{usd(c.insuranceUsd)}</span>
           {c.owedUsd > 0.5 && <span className="num text-faint truncate">· {usd(c.owedUsd)} owed</span>}
         </div>

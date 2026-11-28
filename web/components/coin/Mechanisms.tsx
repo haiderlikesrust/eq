@@ -1,11 +1,12 @@
 "use client";
 
-import { Flame, GraduationCap, ShieldCheck } from "lucide-react";
+import { GraduationCap } from "lucide-react";
 import { equalizerPolicy, insurancePolicy, type CoinDetail } from "@eq/shared";
 import { Badge, CardHeader, IconTile, Progress } from "@/components/ui";
 import { useBurns, useClaims } from "@/lib/api";
 import { ago, amount, pctPlain, usd } from "@/lib/format";
 import { useAddress } from "@/lib/wallet";
+import { BurnIcon, RefundIcon } from "@/components/icons";
 
 export function BondingCard({ c }: { c: CoinDetail }) {
   if (c.graduated)
@@ -51,7 +52,7 @@ export function EqualizerCard({ c }: { c: CoinDetail }) {
     <div className="surface p-4 sm:p-5 relative overflow-hidden">
       <div className="absolute -top-20 -right-16 size-48 rounded-full bg-burn/[0.07] blur-3xl pointer-events-none" />
       <CardHeader
-        icon={<IconTile tone="burn"><Flame className="size-4" /></IconTile>}
+        icon={<IconTile tone="burn"><BurnIcon className="size-4" /></IconTile>}
         title="Equalizer"
         sub="Burns back the profit traders take out"
         aside={<Badge tone={status.tone}>{status.text}</Badge>}
@@ -94,7 +95,7 @@ export function EqualizerCard({ c }: { c: CoinDetail }) {
           {burns.slice(0, 3).map((b) => (
             <div key={b.id} className="flex items-center justify-between text-xs">
               <span className="flex items-center gap-1.5 text-muted">
-                <Flame className="size-3 text-burn" /> Bought back <span className="num text-fg">{usd(b.spentUsd)}</span>, burned <span className="num text-fg">{amount(b.tokens)}</span>
+                <BurnIcon className="size-3 text-burn" /> Bought back <span className="num text-fg">{usd(b.spentUsd)}</span>, burned <span className="num text-fg">{amount(b.tokens)}</span>
               </span>
               <span className="text-faint">{ago(b.ts)}</span>
             </div>
@@ -115,7 +116,7 @@ export function InsuranceCard({ c }: { c: CoinDetail }) {
     <div className="surface p-4 sm:p-5 relative overflow-hidden">
       <div className="absolute -top-20 -right-16 size-48 rounded-full bg-shield/[0.07] blur-3xl pointer-events-none" />
       <CardHeader
-        icon={<IconTile tone="shield"><ShieldCheck className="size-4" /></IconTile>}
+        icon={<IconTile tone="shield"><RefundIcon className="size-4" /></IconTile>}
         title="Insurance"
         sub="Refunds realized losses, 100%"
         aside={i.claimants > 0 ? <Badge tone="gold">{i.claimants} in queue</Badge> : <Badge tone="up">Everyone paid</Badge>}

@@ -2,9 +2,10 @@
 
 import { WalletReadyState, type WalletName } from "@solana/wallet-adapter-base";
 import { useWallet } from "@solana/wallet-adapter-react";
-import { ArrowUpRight, Flame, X } from "lucide-react";
+import { ArrowUpRight, X } from "lucide-react";
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from "react";
 import { useRuntime } from "@/app/providers";
+import { BurnIcon } from "@/components/icons";
 
 const Ctx = createContext<{ open: () => void; close: () => void }>({ open: () => {}, close: () => {} });
 export const useWalletModal = () => useContext(Ctx);
@@ -75,7 +76,7 @@ function WalletModal({ onClose }: { onClose: () => void }) {
               >
                 {burner ? (
                   <span className="grid place-items-center size-7 rounded-lg bg-burn-soft text-burn">
-                    <Flame className="size-4" />
+                    <BurnIcon className="size-4" />
                   </span>
                 ) : (
                   // eslint-disable-next-line @next/next/no-img-element
