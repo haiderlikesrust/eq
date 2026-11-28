@@ -3,9 +3,15 @@ import { config, log } from "./config";
 import { all, one, run, type ConfigRow, type QuoteRow } from "./db";
 import { curveFor } from "./curve";
 
-/** Loads the quote catalog into the database (new quotes are added, existing prices kept). */
+/**
+ * Loads this cluster's quote catalog into the database (new quotes are added, existing prices kept), and drops the
+ * other cluster's catalog quotes left over from running on it, unless a coin already trades against one.
+ */
 export function seedQuotes() {
   const list = quoteCatalog[config.cluster];
+  const mine = new Set(list.map((q) => q.mint));
+  for (const q of quoteCatalog[config.cluster === "devnet" ? "mainnet-beta" : "devnet"])
+    if (!mine.has(q.mint)) run("DELETE FROM quote WHERE mint = ? AND NOT EXISTS (SELECT 1 FROM coin WHERE coin.quote = ?)", q.mint, q.mint);
   list.forEach((q, i) => {
     run(
       `INSERT INTO quote (mint, symbol, name, decimals, category, logo, usd, usd_at, sort) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)
