@@ -1,0 +1,69 @@
+# Deploy on Dokploy (zero-downtime updates)
+
+One Docker image ([`Dockerfile`](../Dockerfile)) runs the site (port 3000) and the backend side by side. The site
+forwards `/api/*` and `/uploads/*` to the backend, so everything is on one domain. State lives in SQLite on a volume.
+
+| Dokploy | Value |
+|---|---|
+| Service | **Application** (not Compose), built from the `Dockerfile` |
+| Volume `equalize-data` → `/app/data` | Database and uploaded images. **Required**, or every update starts empty |
+| Volume `equalize-static` → `/app/web/.next/static` | Scripts of current and earlier builds, so open pages keep working |
+| Container port | `3000` |
+
+## What happens on an update
+
+1. Dokploy builds the new image while the old version keeps serving. A failed build changes nothing.
+2. The new container starts and serves right away, but waits on **standby** for the keeper (fee claims, buybacks,
+   refunds, indexer). Only one server runs it, the holder of a lease in the database. Standby counts as healthy.
+3. Swarm stops the old container. It finishes the coin it's on, releases the lease, and the new one takes over
+   within 2 seconds. If the old one dies instead, the lease lapses after 15 seconds and the new one takes over anyway.
+4. If the new version isn't healthy within a minute, Swarm rolls back.
+
+## Set up
+
+1. **Create Service → Application**, name `equalize`. Provider GitHub, `haiderlikesrust/eq`, branch `main`.
+   Build Type **Dockerfile**, Dockerfile Path `Dockerfile`, Docker Context Path `.`.
+2. **Environment:** paste [`deploy/dokploy.env.example`](../deploy/dokploy.env.example) and set `PUBLIC_URL`. Keep
+   `DEMO=1` for the first deploy. `TREASURY_KEY` is a runtime variable: never put it in Build-time Arguments.
+3. **Advanced → Volumes:** two Volume Mounts, `equalize-data` at `/app/data` and `equalize-static` at
+   `/app/web/.next/static`.
+4. **Domains:** your domain, path `/`, container port `3000`, HTTPS with Let's Encrypt.
+5. **Advanced → Cluster Settings:**
+   - Replicas: `1`.
+   - Update Config:
+     ```json
+     { "Parallelism": 1, "Delay": 0, "FailureAction": "rollback", "Monitor": 60000000000, "MaxFailureRatio": 0, "Order": "start-first" }
+     ```
+   - Rollback Config:
+     ```json
+     { "Parallelism": 1, "Delay": 0, "FailureAction": "pause", "Monitor": 60000000000, "MaxFailureRatio": 0, "Order": "start-first" }
+     ```
+   - Health Check (the same one is in the image):
+     ```json
+     { "Test": ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/health').then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))"], "Interval": 5000000000, "Timeout": 3000000000, "StartPeriod": 60000000000, "Retries": 3 }
+     ```
+   - Stop Grace Period, if your Dokploy shows it: `30000000000` (30 s). Durations are in nanoseconds.
+6. **Deploy**, then open `https://your-domain/api/health`: `"ok": true`, `"state": "leader"`.
+7. Optional: turn on **Autodeploy** so every push to `main` deploys the same way.
+
+## Check an update
+
+Leave this running while you click Deploy. It should print only `200`:
+
+```bash
+while true; do curl -s -o /dev/null -w '%{http_code} %{time_total}s\n' https://your-domain/api/stats; sleep 0.5; done
+```
+
+The new container logs `standby: another server holds the lease`, then `leader: took over background work`.
+
+## Go live on Solana
+
+Set `DEMO=` (empty), `CLUSTER=devnet`, `RPC_URL`, `TREASURY_KEY` (a new wallet's private key, funded with ~0.5 SOL),
+and redeploy. Run a full launch → trade → burn → refund cycle on devnet before switching to `mainnet-beta`.
+
+## Rules
+
+- **Keep one replica.**
+- **Database changes must be additive** (add columns, don't rename or drop them): during a hand-over or after a
+  rollback, the other version runs against the new schema.
+- **Changing a setting needs a redeploy**, which goes through the same hand-over.

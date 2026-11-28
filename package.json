@@ -1,0 +1,16 @@
+{
+  "name": "equalize",
+  "private": true,
+  "packageManager": "pnpm@10.11.0",
+  "scripts": {
+    "demo": "pnpm --filter @eq/backend demo",
+    "dev:backend": "pnpm --filter @eq/backend dev",
+    "dev:web": "pnpm --filter @eq/web dev",
+    "build:web": "pnpm --filter @eq/web build",
+    "test": "pnpm --filter @eq/backend test",
+    "typecheck": "pnpm -r typecheck"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": ["esbuild", "bufferutil", "utf-8-validate", "@tailwindcss/oxide", "sharp"]
+  }
+}

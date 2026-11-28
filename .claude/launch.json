@@ -1,0 +1,17 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "backend-demo",
+      "runtimeExecutable": "pnpm",
+      "runtimeArgs": ["--filter", "@eq/backend", "demo"],
+      "port": 4000
+    },
+    {
+      "name": "web",
+      "runtimeExecutable": "pnpm",
+      "runtimeArgs": ["--filter", "@eq/web", "dev"],
+      "port": 3000
+    }
+  ]
+}

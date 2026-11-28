@@ -1,0 +1,76 @@
+"use client";
+
+import { useConnection, useWallet } from "@solana/wallet-adapter-react";
+import { VersionedTransaction } from "@solana/web3.js";
+import { useQueryClient } from "@tanstack/react-query";
+import { useCallback, useState } from "react";
+import type { TxEnvelope } from "@eq/shared";
+import { client } from "./api";
+
+export type TxState = { status: "idle" | "pending" | "success" | "error"; message?: string; signature?: string };
+
+const fromBase64 = (b64: string) => Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+
+export function errorMessage(e: unknown): string {
+  if (!e) return "";
+  const msg = (e as { message?: string }).message ?? String(e);
+  if (/not been authorized|unauthorized|\b4100\b/i.test(msg)) return "Your wallet disconnected from the site or switched accounts. Reconnect and try again.";
+  if (/reject|denied|declined|cancel/i.test(msg)) return "Transaction rejected in wallet.";
+  if (/block height exceeded|blockhash not found|expired/i.test(msg)) return "The transaction expired before it confirmed. Try again.";
+  if (/insufficient (funds|lamports)|0x1\b/i.test(msg)) return "Not enough balance to cover this and the network fee.";
+  if (/Failed to fetch|NetworkError/i.test(msg)) return "Can't reach the server. Is the backend running?";
+  return msg.split("\n")[0]!.slice(0, 180);
+}
+
+/**
+ * Backend builds → wallet signs → send → confirm → tell the backend to index it → refresh queries.
+ * In demo mode the backend applies the action itself and returns `demo: true`, so nothing needs signing.
+ */
+export function useTx() {
+  const { connection } = useConnection();
+  const { publicKey, signTransaction } = useWallet();
+  const qc = useQueryClient();
+  const [state, setState] = useState<TxState>({ status: "idle" });
+
+  const run = useCallback(
+    async <T extends TxEnvelope>(label: string, build: () => Promise<T>): Promise<{ res: T; signature: string } | null> => {
+      if (!publicKey) {
+        setState({ status: "error", message: "Connect a wallet first." });
+        return null;
+      }
+      setState({ status: "pending", message: `${label}…` });
+      try {
+        const res = await build();
+        if (res.demo || !res.tx) {
+          const signature = res.signature ?? "demo";
+          setState({ status: "success", message: `${label}: done`, signature });
+          await qc.invalidateQueries();
+          return { res, signature };
+        }
+        if (!signTransaction) throw new Error("This wallet can't sign transactions.");
+        setState({ status: "pending", message: "Confirm in your wallet…" });
+        const tx = VersionedTransaction.deserialize(fromBase64(res.tx));
+        const signed = await signTransaction(tx);
+        const raw = signed.serialize();
+        const blockhash = tx.message.recentBlockhash;
+        const signature = await connection.sendRawTransaction(raw, { maxRetries: 3 });
+        setState({ status: "pending", message: "Waiting for confirmation…", signature });
+        const conf = res.lastValidBlockHeight
+          ? await connection.confirmTransaction({ signature, blockhash, lastValidBlockHeight: res.lastValidBlockHeight }, "confirmed")
+          : await connection.confirmTransaction(signature, "confirmed");
+        if (conf.value.err) throw new Error("The transaction failed on-chain.");
+        await client.ingest(signature).catch(() => undefined);
+        setState({ status: "success", message: `${label}: confirmed`, signature });
+        await qc.invalidateQueries();
+        return { res, signature };
+      } catch (e) {
+        setState({ status: "error", message: errorMessage(e) });
+        return null;
+      }
+    },
+    [connection, publicKey, signTransaction, qc],
+  );
+
+  const reset = useCallback(() => setState({ status: "idle" }), []);
+  return { run, state, reset, busy: state.status === "pending" };
+}

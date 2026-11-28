@@ -1,0 +1,12 @@
+node_modules
+.next
+out
+dist
+*.tsbuildinfo
+.env
+.env.local
+backend/data
+!backend/data/.gitkeep
+.DS_Store
+web/static-build
+*.log

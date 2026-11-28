@@ -1,0 +1,17 @@
+.git
+**/node_modules
+**/.next
+**/dist
+.env
+.env.*
+**/.env
+**/.env.*
+!**/.env.example
+backend/data
+web/static-build
+.claude
+**/*.log
+**/*.tsbuildinfo
+docs
+Dockerfile
+.dockerignore
