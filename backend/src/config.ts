@@ -3,7 +3,8 @@ import type { Cluster } from "@eq/shared";
 
 const env = (k: string, d = "") => (process.env[k] ?? "").trim() || d;
 const demo = process.argv.includes("--demo") || env("DEMO") === "1";
-const cluster = (env("CLUSTER", "devnet") as Cluster) === "mainnet-beta" ? "mainnet-beta" : "devnet";
+// "mainnet" and "mainnet-beta" both mean mainnet; anything else is devnet
+const cluster: Cluster = env("CLUSTER", "devnet").toLowerCase().startsWith("mainnet") ? "mainnet-beta" : "devnet";
 
 export const config = {
   demo,
