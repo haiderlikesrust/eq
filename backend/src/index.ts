@@ -1,6 +1,6 @@
 import { serve } from "@hono/node-server";
 import { api } from "./api";
-import { config, log } from "./config";
+import { config, log, scrub } from "./config";
 import { db } from "./db";
 import type { Engine, Job } from "./engine";
 import { keeperJobs } from "./keeper";
@@ -110,6 +110,6 @@ async function main() {
 }
 
 main().catch((e) => {
-  console.error(e);
+  console.error(e instanceof Error ? scrub(e.stack ?? e.message) : e);
   process.exit(1);
 });

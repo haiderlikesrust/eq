@@ -96,6 +96,11 @@ launch → profit → buyback/burn → loss → partial refund run on the demo e
 There is nothing else to configure: the RPC, the contracts (read from Montra's registry), the pairs and their prices
 (from Montra's API) need no keys.
 
+Optional: set `RPC_URL` to an RPC of your own. The server then reads through it, and sends the treasury's transactions
+through it too if it is a Montra RPC. Any other Elysium node is only read from: sends still go through Montra's public
+RPC, which is what carries them into the rollup. Browsers and wallets keep using Montra's public RPC, so a key in the
+URL never leaves the server.
+
 ## Deploy
 
 Dokploy with zero-downtime updates: see [docs/DOKPLOY.md](docs/DOKPLOY.md).

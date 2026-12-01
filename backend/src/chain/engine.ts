@@ -3,6 +3,7 @@ import {
   BaseError,
   ContractFunctionRevertedError,
   ExecutionRevertedError,
+  HttpRequestError,
   InsufficientFundsError,
   RpcRequestError,
   createPublicClient,
@@ -79,6 +80,25 @@ export function loadTreasury(key: string): PrivateKeyAccount {
   return privateKeyToAccount(k as Hex);
 }
 
+/** The RPC's host, which is all the logs ever show of it: the URL itself may carry a key. */
+export function rpcHost(url: string): string {
+  let u: URL | undefined;
+  try {
+    u = new URL(url);
+  } catch {}
+  if (!u || !/^https?:$/.test(u.protocol)) throw new Error("RPC_URL must be the http(s) address of a Montra RPC on Elysium, or empty to use Montra's public one");
+  return u.host;
+}
+
+/** Montra's RPC answers a call to this address (the word montra in hex) with its name; any other RPC answers nothing. */
+const MONTRA_RPC_PROBE: Address = "0x00000000000000000000000000006d6f6e747261";
+
+/** Sends go alone, never in a batch, and are never retried blindly. */
+const senderFor = (url: string) => createPublicClient({ chain: elysium, transport: http(url, { timeout: 30_000, retryCount: 0 }) });
+
+/** Whether the node answered with an error of its own, as opposed to not answering at all. */
+const answeredWithError = (e: unknown) => e instanceof BaseError && !!e.walk((x) => x instanceof RpcRequestError || (x instanceof HttpRequestError && !!x.status));
+
 const lower = (a: string) => a.toLowerCase();
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const abs = (x: bigint) => (x < 0n ? -x : x);
@@ -86,8 +106,12 @@ const hex32 = () => `0x${randomBytes(32).toString("hex")}` as Hex;
 
 /** HYPE the treasury keeps back for gas when it spends HYPE-paired reserves. */
 const GAS_FLOAT = 20_000_000_000_000_000n; // 0.02
-/** Blocks per log query: Montra's RPC allows 100,000 when the query names a contract and an indexed topic. */
+/**
+ * Blocks per log query: Montra's RPC allows 100,000 when the query names a contract and an indexed topic. Another
+ * node may allow fewer, so a range it refuses is asked again in halves, down to SPAN_MIN.
+ */
 const SPAN = 90_000n;
+const SPAN_MIN = 500n;
 const CURSOR = "chain:cursor";
 const PENDING = "chain:pending";
 const TO_BURN = "chain:toburn:";
@@ -188,9 +212,10 @@ export class ChainEngine implements Engine {
   readonly demo = false;
   readonly treasury: string;
   /** Reads. Calls made together travel as one request (Montra's RPC takes 50 a batch). */
-  private pub = createPublicClient({ chain: elysium, transport: http(MONTRA_RPC, { timeout: 20_000, retryCount: 2, batch: { batchSize: 25, wait: 8 } }) });
-  /** Sends go alone, never in a batch, and are never retried blindly. */
-  private sender = createPublicClient({ chain: elysium, transport: http(MONTRA_RPC, { timeout: 30_000, retryCount: 0 }) });
+  private pub = createPublicClient({ chain: elysium, transport: http(config.rpcUrl, { timeout: 20_000, retryCount: 2, batch: { batchSize: 25, wait: 8 } }) });
+  /** The treasury's sends: RPC_URL when it is a Montra RPC, else Montra's public one (decided in `start`). */
+  private sender = senderFor(config.rpcUrl);
+  private span = SPAN;
   private at = { factory: "" as Address, router: "" as Address, lens: "" as Address, poolManager: "" as Address };
   private hooks = new Set<string>();
   /** Montra's and Uniswap's own contracts: never the trader, whatever a transfer says. */
@@ -223,8 +248,24 @@ export class ChainEngine implements Engine {
   }
 
   async start() {
-    const chainId = await this.pub.getChainId();
-    if (chainId !== CHAIN_ID) throw new Error(`${MONTRA_RPC} answered for chain ${chainId}, not Elysium (${CHAIN_ID})`);
+    const host = rpcHost(config.rpcUrl);
+    const own = config.rpcUrl !== MONTRA_RPC;
+    const chainId = await this.pub.getChainId().catch((e) => {
+      throw new Error(`${own ? "RPC_URL" : "The RPC"} (${host}) didn't answer as an Elysium RPC: ${e instanceof BaseError ? e.shortMessage : String(e)}`);
+    });
+    if (chainId !== CHAIN_ID) throw new Error(`${own ? "RPC_URL" : "The RPC"} (${host}) answered for chain ${chainId}, not Elysium (${CHAIN_ID})`);
+    if (own) {
+      // Only a Montra RPC carries sends into the rollup's inbox. Any other Elysium node is read from, and the
+      // treasury's transactions still go through Montra's public RPC.
+      const name = await this.pub.call({ to: MONTRA_RPC_PROBE }).then((r) => r.data, () => undefined);
+      const montra = !!name && name !== "0x";
+      if (!montra) this.sender = senderFor(MONTRA_RPC);
+      log(
+        montra
+          ? `elysium: reading and sending through ${host} (RPC_URL)`
+          : `elysium: reading through ${host} (RPC_URL). It doesn't say it is a Montra RPC, so the treasury's transactions go through Montra's public RPC`,
+      );
+    }
     await this.readAddresses();
     setSystemWallets([this.treasury]);
     if (!kvGet(CURSOR)) kvSet(CURSOR, config.startBlock ? BigInt(config.startBlock) - 1n : await this.pub.getBlockNumber());
@@ -443,8 +484,16 @@ export class ChainEngine implements Engine {
     const head = await this.pub.getBlockNumber();
     let from = big(kvGet(CURSOR)) + 1n;
     while (from <= head) {
-      const to = head < from + SPAN - 1n ? head : from + SPAN - 1n;
-      await this.scan(from, to);
+      const to = head < from + this.span - 1n ? head : from + this.span - 1n;
+      try {
+        await this.scan(from, to);
+      } catch (e) {
+        // a range this node won't answer for: ask for half as many blocks (reading a range twice changes nothing)
+        const blocks = to - from + 1n;
+        if (blocks <= SPAN_MIN || !answeredWithError(e)) throw e;
+        this.span = blocks / 2n;
+        continue;
+      }
       kvSet(CURSOR, to);
       from = to + 1n;
     }

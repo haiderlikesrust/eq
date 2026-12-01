@@ -166,6 +166,7 @@ export function api(engine: Engine) {
     c.json<RuntimeConfig>({
       demo: engine.demo,
       chainId: CHAIN_ID,
+      // always Montra's public RPC: RPC_URL is the server's own and may carry a key
       rpc: MONTRA_RPC,
       treasury: engine.treasury,
       taxBps: TAX_BPS,

@@ -62,6 +62,12 @@ Set `DEMO=` (empty) and `TREASURY_KEY` (a new EVM wallet's private key, with abo
 redeploy. Nothing else is needed: the RPC, Montra's contracts, the pairs and their prices need no keys. A wrong or
 missing key stops the new version from starting, so the update rolls back and the old version keeps running.
 
+To use an RPC of your own, set `RPC_URL`. The server reads through it, and sends through it too if it is a Montra
+RPC; with any other Elysium node the treasury's transactions still go through Montra's public RPC (the start log says
+which). Browsers and wallets keep using Montra's public RPC, so a key in the URL never leaves the server. It is
+checked at start: anything that isn't an Elysium RPC (a leftover Solana `RPC_URL`, say) stops the new version from
+starting, the same way a wrong key does.
+
 The real market keeps its own database (`elysium.db`), separate from the demo's. Launch one coin with a small first
 buy and watch a full claim → buyback → burn → refund cycle on the Treasury page before announcing anything.
 
