@@ -13,7 +13,6 @@ import type {
   LaunchRequest,
   LaunchResponse,
   Notification,
-  PairSetup,
   Payout,
   PositionView,
   Quote,
@@ -40,7 +39,6 @@ export const client = {
   config: () => req<RuntimeConfig>("/api/config"),
   stats: () => req<Stats>("/api/stats"),
   quotes: () => req<Quote[]>("/api/quotes"),
-  customQuote: (mint: string) => post<{ mint: string; symbol: string; decimals: number; usd: number }>("/api/quotes/custom", { mint }),
   coins: (p: { sort?: string; quote?: string; q?: string; limit?: number }) => {
     const qs = new URLSearchParams(Object.entries(p).filter(([, v]) => v !== undefined && v !== "") as [string, string][]);
     return req<CoinSummary[]>(`/api/coins?${qs}`);
@@ -53,18 +51,17 @@ export const client = {
   payouts: (mint?: string) => req<Payout[]>(mint ? `/api/coins/${mint}/payouts` : "/api/payouts"),
   coinClaims: (mint: string) => req<Claim[]>(`/api/coins/${mint}/claims`),
   activity: () => req<ActivityItem[]>("/api/activity"),
-  balances: (w: string) => req<Balances>(`/api/wallet/${w}/balances`),
+  balances: (w: string, tokens: string[] = []) => req<Balances>(`/api/wallet/${w}/balances${tokens.length ? `?tokens=${tokens.join(",")}` : ""}`),
   positions: (w: string) => req<PositionView[]>(`/api/wallet/${w}/positions`),
   claims: (w: string) => req<Claim[]>(`/api/wallet/${w}/claims`),
   walletPayouts: (w: string) => req<Payout[]>(`/api/wallet/${w}/payouts`),
   walletTrades: (w: string) => req<Trade[]>(`/api/wallet/${w}/trades`),
   notifications: (w: string) => req<Notification[]>(`/api/wallet/${w}/notifications`),
   readNotifications: (w: string) => post<{ ok: true }>(`/api/wallet/${w}/notifications/read`, {}),
-  pairSetup: (wallet: string, quote: string) => post<PairSetup>("/api/pair/setup", { wallet, quote }),
   launch: (r: LaunchRequest) => post<LaunchResponse>("/api/launch", r),
   swapQuote: (p: { mint: string; side: "buy" | "sell"; amount: string; slippageBps: number }) => post<SwapQuote>("/api/swap/quote", p),
   swap: (p: SwapRequest & { mint: string }) => post<SwapResponse>("/api/swap", p),
-  ingest: (signature: string) => post<{ ok: true }>("/api/ingest", { signature }),
+  ingest: (hash: string) => post<{ ok: true }>("/api/ingest", { hash }),
   upload: async (file: File) => {
     const form = new FormData();
     form.append("file", file);
@@ -97,7 +94,9 @@ export const useActivity = () => useQuery({ queryKey: ["activity"], queryFn: cli
 const useWalletQuery = <T>(key: string, w: string | undefined, fn: (w: string) => Promise<T>, ms = 8_000) =>
   useQuery({ queryKey: [key, w], queryFn: () => fn(w!), enabled: !!w, ...live(ms) });
 
-export const useBalances = (w?: string) => useWalletQuery("balances", w, client.balances, 6_000);
+/** The wallet's HYPE, and its balance of each token named (a coin's address, a pair's). */
+export const useBalances = (w?: string, tokens: string[] = []) =>
+  useQuery({ queryKey: ["balances", w, tokens.join(",")], queryFn: () => client.balances(w!, tokens), enabled: !!w, ...live(10_000) });
 export const usePositions = (w?: string) => useWalletQuery("positions", w, client.positions);
 export const useClaims = (w?: string) => useWalletQuery("claims", w, client.claims);
 export const useWalletPayouts = (w?: string) => useWalletQuery("wallet-payouts", w, client.walletPayouts);

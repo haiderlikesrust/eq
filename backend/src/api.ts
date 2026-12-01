@@ -4,11 +4,11 @@ import { extname, join, resolve } from "node:path";
 import { Hono, type Context } from "hono";
 import { cors } from "hono/cors";
 import {
-  GRADUATION_MCAP_USD,
-  START_MCAP_USD,
+  CHAIN_ID,
+  MONTRA_RPC,
   TAX_BPS,
-  clusters,
-  isSolanaAddress,
+  graduationMultiple,
+  isAddress,
   type ActivityItem,
   type CoinSummary,
   type LaunchRequest,
@@ -42,19 +42,27 @@ const UPLOADS = resolve(config.uploadsDir);
 mkdirSync(UPLOADS, { recursive: true });
 const IMAGE_TYPES: Record<string, string> = { ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".gif": "image/gif" };
 
+/** The coin's metadata document, in the shape Montra's own launches use. */
 export function storeMetadata(mint: string, req: LaunchRequest) {
   const meta = {
     name: req.name,
     symbol: req.symbol,
     description: req.description,
     image: req.image,
-    extensions: { website: req.website ?? "", twitter: req.twitter ?? "", telegram: req.telegram ?? "" },
+    external_url: req.website ?? "",
+    website: req.website ?? "",
+    twitter: req.twitter ?? "",
+    telegram: req.telegram ?? "",
+    attributes: [
+      { trait_type: "launch_provider", value: "equalize" },
+      { trait_type: "chain", value: "elysium" },
+    ],
   };
   kvSet(`meta:${mint}`, JSON.stringify(meta));
   return meta;
 }
 
-/** Pins the token's metadata JSON to IPFS when PINATA_JWT is set; otherwise this backend serves it. */
+/** Pins the coin's metadata JSON to IPFS when PINATA_JWT is set; otherwise this backend serves it. */
 async function metadataUri(mint: string) {
   const meta = kvGet(`meta:${mint}`);
   if (config.pinataJwt && meta) {
@@ -65,7 +73,7 @@ async function metadataUri(mint: string) {
         body: JSON.stringify({ pinataContent: JSON.parse(meta), pinataMetadata: { name: `${mint}.json` } }),
         signal: AbortSignal.timeout(10_000),
       });
-      if (res.ok) return `https://ipfs.io/ipfs/${((await res.json()) as { IpfsHash: string }).IpfsHash}`;
+      if (res.ok) return `ipfs://${((await res.json()) as { IpfsHash: string }).IpfsHash}`;
     } catch (e) {
       log(`pinata: ${(e as Error).message}`);
     }
@@ -99,23 +107,25 @@ function sortCoins(list: CoinSummary[], sort: Sort) {
   }
 }
 
+/** Addresses are stored and compared in lowercase. */
 const wallet = (c: Context) => {
   const w = c.req.param("wallet") ?? "";
-  if (!isSolanaAddress(w)) throw new UserError("Invalid wallet address.");
-  return w;
+  if (!isAddress(w)) throw new UserError("Invalid wallet address.");
+  return w.toLowerCase();
 };
 
 function validLaunch(body: Partial<LaunchRequest>): LaunchRequest {
   const name = String(body.name ?? "").trim();
   const symbol = String(body.symbol ?? "").trim().toUpperCase();
-  if (!isSolanaAddress(body.wallet)) throw new UserError("Connect a wallet first.");
+  const quote = String(body.quote ?? "").toLowerCase();
+  if (!isAddress(body.wallet)) throw new UserError("Connect a wallet first.");
   if (name.length < 1 || name.length > 32) throw new UserError("Name must be 1–32 characters.");
   if (!/^[A-Z0-9$]{1,10}$/.test(symbol)) throw new UserError("Ticker must be 1–10 letters or numbers.");
-  if (!body.quote || !quoteRow(body.quote)) throw new UserError("Pick what to pair your coin with.");
+  if (!quoteRow(quote)?.available) throw new UserError("Pick what to pair your coin with.");
   if (!/^\d+$/.test(String(body.initialBuy ?? "0"))) throw new UserError("Invalid first buy amount.");
   const url = (s?: string) => (s && /^https?:\/\//i.test(s.trim()) ? s.trim().slice(0, 200) : "");
   return {
-    wallet: body.wallet,
+    wallet: body.wallet.toLowerCase(),
     name,
     symbol,
     description: String(body.description ?? "").slice(0, 600),
@@ -123,7 +133,7 @@ function validLaunch(body: Partial<LaunchRequest>): LaunchRequest {
     website: url(body.website),
     twitter: url(body.twitter),
     telegram: url(body.telegram),
-    quote: body.quote,
+    quote,
     initialBuy: String(body.initialBuy ?? "0"),
   };
 }
@@ -149,55 +159,26 @@ export function api(engine: Engine) {
     } catch {
       ok = false;
     }
-    return c.json({ ok, state: lease.state, mode: engine.demo ? "demo" : config.cluster }, ok ? 200 : 503, { "cache-control": "no-store" });
+    return c.json({ ok, state: lease.state, mode: engine.demo ? "demo" : "elysium" }, ok ? 200 : 503, { "cache-control": "no-store" });
   });
 
   app.get("/api/config", (c) =>
     c.json<RuntimeConfig>({
-      cluster: config.cluster,
       demo: engine.demo,
-      // never the backend's RPC_URL: paid RPC URLs carry their access key, and this response is public
-      rpc: config.browserRpc || clusters[config.cluster].rpc,
+      chainId: CHAIN_ID,
+      rpc: MONTRA_RPC,
       treasury: engine.treasury,
-      startMcapUsd: START_MCAP_USD,
-      graduationMcapUsd: GRADUATION_MCAP_USD,
       taxBps: TAX_BPS,
+      graduationMultiple: graduationMultiple(),
     }),
   );
 
   app.get("/api/stats", (c) => c.json(stats(engine.treasury)));
   app.get("/api/quotes", (c) => c.json(listQuotes()));
 
-  /** Registers any token as a custom pair (it still has to pass Meteora's rules when its config is created). */
-  app.post("/api/quotes/custom", async (c) => {
-    const { mint } = await c.req.json<{ mint?: string }>();
-    if (!isSolanaAddress(mint)) throw new UserError("That isn't a valid token address.");
-    const known = quoteRow(mint);
-    if (known) return c.json({ mint, symbol: known.symbol, decimals: known.decimals, usd: known.usd });
-    const info = await engine.checkQuoteMint(mint);
-    let usd = engine.demo ? 1 : 0;
-    if (!engine.demo) {
-      const res = await fetch(`${config.jupiterApi}/price/v3?ids=${mint}`, { signal: AbortSignal.timeout(8000) }).catch(() => null);
-      const body = res?.ok ? ((await res.json()) as Record<string, { usdPrice?: number }>) : {};
-      usd = body[mint]?.usdPrice ?? 0;
-      if (!usd) throw new UserError("That token has no market price yet, so its curve can't be priced in USD.");
-    }
-    const symbol = (info.symbol ?? mint.slice(0, 4)).toUpperCase().slice(0, 10);
-    run(
-      "INSERT OR IGNORE INTO quote (mint, symbol, name, decimals, category, logo, usd, usd_at, sort) VALUES (?, ?, ?, ?, 'custom', '', ?, ?, 10000)",
-      mint,
-      symbol,
-      info.name ?? symbol,
-      info.decimals,
-      usd,
-      Math.floor(Date.now() / 1000),
-    );
-    return c.json({ mint, symbol, decimals: info.decimals, usd });
-  });
-
   app.get("/api/coins", (c) => {
     const sort = (SORTS as readonly string[]).includes(c.req.query("sort") ?? "") ? (c.req.query("sort") as Sort) : "trending";
-    const quote = c.req.query("quote");
+    const quote = c.req.query("quote")?.toLowerCase();
     const q = (c.req.query("q") ?? "").trim().toLowerCase();
     const limit = Math.min(200, Number(c.req.query("limit") ?? 60) || 60);
     let rows = quote ? all<CoinRow>("SELECT * FROM coin WHERE quote = ?", quote) : all<CoinRow>("SELECT * FROM coin");
@@ -206,7 +187,7 @@ export function api(engine: Engine) {
   });
 
   const coin = (c: Context) => {
-    const row = getCoin(c.req.param("mint") ?? "");
+    const row = getCoin((c.req.param("mint") ?? "").toLowerCase());
     if (!row) throw new UserError("Coin not found.");
     return row;
   };
@@ -238,7 +219,11 @@ export function api(engine: Engine) {
     return c.json(items.sort((a, b) => b.ts - a.ts).slice(0, 40));
   });
 
-  app.get("/api/wallet/:wallet/balances", async (c) => c.json(await engine.balances(wallet(c))));
+  /** A wallet's HYPE, plus its balance of each token named in ?tokens=a,b (a coin, a pair's asset). */
+  app.get("/api/wallet/:wallet/balances", async (c) => {
+    const tokens = (c.req.query("tokens") ?? "").split(",").filter((t) => isAddress(t));
+    return c.json(await engine.balances(wallet(c), tokens));
+  });
   app.get("/api/wallet/:wallet/positions", (c) => c.json(walletPositions(wallet(c))));
   app.get("/api/wallet/:wallet/claims", (c) => c.json(walletClaims(wallet(c))));
   app.get("/api/wallet/:wallet/payouts", (c) => c.json(payouts({ wallet: wallet(c), limit: 60 })));
@@ -247,12 +232,6 @@ export function api(engine: Engine) {
   app.post("/api/wallet/:wallet/notifications/read", (c) => {
     run("UPDATE notification SET read = 1 WHERE wallet = ?", wallet(c));
     return c.json({ ok: true });
-  });
-
-  app.post("/api/pair/setup", async (c) => {
-    const { wallet: w, quote } = await c.req.json<{ wallet?: string; quote?: string }>();
-    if (!isSolanaAddress(w) || !quote) throw new UserError("Connect a wallet and pick a pair.");
-    return c.json(await engine.pairSetup(w, quote));
   });
 
   app.post("/api/launch", async (c) => {
@@ -266,7 +245,7 @@ export function api(engine: Engine) {
 
   app.post("/api/swap/quote", async (c) => {
     const body = await c.req.json<{ mint: string; side: "buy" | "sell"; amount: string; slippageBps?: number }>();
-    const row = getCoin(body.mint);
+    const row = getCoin(String(body.mint ?? "").toLowerCase());
     if (!row) throw new UserError("Coin not found.");
     if (!/^\d+$/.test(body.amount) || body.amount === "0") throw new UserError("Enter an amount.");
     return c.json(await engine.swapQuote(row, body.side === "sell" ? "sell" : "buy", BigInt(body.amount), body.slippageBps ?? 100));
@@ -274,17 +253,17 @@ export function api(engine: Engine) {
 
   app.post("/api/swap", async (c) => {
     const body = await c.req.json<SwapRequest & { mint: string }>();
-    const row = getCoin(body.mint);
+    const row = getCoin(String(body.mint ?? "").toLowerCase());
     if (!row) throw new UserError("Coin not found.");
-    if (!isSolanaAddress(body.wallet)) throw new UserError("Connect a wallet first.");
+    if (!isAddress(body.wallet)) throw new UserError("Connect a wallet first.");
     if (!/^\d+$/.test(body.amount) || body.amount === "0") throw new UserError("Enter an amount.");
     const slippageBps = Math.max(10, Math.min(5_000, Number(body.slippageBps) || 100));
-    return c.json(await engine.swap(row, { wallet: body.wallet, side: body.side === "sell" ? "sell" : "buy", amount: body.amount, slippageBps }));
+    return c.json(await engine.swap(row, { wallet: body.wallet.toLowerCase(), side: body.side === "sell" ? "sell" : "buy", amount: body.amount, slippageBps }));
   });
 
   app.post("/api/ingest", async (c) => {
-    const { signature } = await c.req.json<{ signature?: string }>();
-    if (signature && /^[1-9A-HJ-NP-Za-km-z]{64,90}$/.test(signature)) await engine.ingest(signature).catch((e) => log(`ingest: ${e.message}`));
+    const { hash } = await c.req.json<{ hash?: string }>();
+    if (hash && /^0x[0-9a-fA-F]{64}$/.test(hash)) await engine.ingest(hash).catch((e) => log(`ingest: ${e.message}`));
     return c.json({ ok: true });
   });
 
@@ -309,7 +288,7 @@ export function api(engine: Engine) {
   });
 
   app.get("/api/metadata/:file", (c) => {
-    const mint = c.req.param("file").replace(/\.json$/, "");
+    const mint = c.req.param("file").replace(/\.json$/, "").toLowerCase();
     const meta = kvGet(`meta:${mint}`);
     if (!meta) return c.notFound();
     return c.json(JSON.parse(meta));

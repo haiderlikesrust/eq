@@ -7,28 +7,19 @@
     "dev": "tsx watch src/index.ts",
     "start": "tsx src/index.ts",
     "demo": "tsx src/index.ts --demo",
-    "demo:reset": "node -e \"for (const f of ['demo.db','demo.db-wal','demo.db-shm']) require('fs').rmSync('data/'+f,{force:true})\"",
-    "treasury": "tsx src/scripts/treasury.ts",
-    "setup:configs": "tsx src/scripts/configs.ts",
+    "demo:reset": "node -e \"for (const f of ['elysium-demo.db','elysium-demo.db-wal','elysium-demo.db-shm']) require('fs').rmSync('data/'+f,{force:true})\"",
     "test": "tsx --test src/**/*.test.ts",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
     "@eq/shared": "workspace:*",
-    "@coral-xyz/anchor": "^0.31.1",
     "@hono/node-server": "^1.19.19",
-    "@meteora-ag/cp-amm-sdk": "1.5.1",
-    "@meteora-ag/dynamic-bonding-curve-sdk": "2.0.1",
-    "@solana/spl-token": "^0.4.15",
-    "@solana/web3.js": "^1.98.4",
-    "bn.js": "^5.2.5",
-    "bs58": "^6.0.0",
     "dotenv": "^18.0.10",
     "hono": "^4.13.23",
-    "tsx": "^4.23.15"
+    "tsx": "^4.23.15",
+    "viem": "^2.58.8"
   },
   "devDependencies": {
-    "@types/bn.js": "^5.2.0",
     "@types/node": "^22.10.0",
     "typescript": "5.9.3"
   }

@@ -22,8 +22,8 @@ export function HowStrip() {
           </div>
           <div className="mt-4 text-[15px] font-medium">3% on every buy and sell</div>
           <p className="mt-1.5 text-[13px] text-muted leading-relaxed">
-            Charged by the Meteora pool itself, on the curve and after graduation, wherever the trade comes from. Meteora keeps its protocol share; one
-            treasury wallet claims the rest for every coin and splits it 50/50.
+            Charged by the coin&apos;s own pool on Montra, before and after graduation, wherever the trade comes from. Montra keeps 0.4% of the trade;
+            one treasury wallet claims the other 2.6% for every coin and splits it 50/50.
           </p>
         </div>
         <div className="hidden lg:grid place-items-center px-1 text-faint">

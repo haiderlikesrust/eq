@@ -20,12 +20,12 @@ import { toUi } from "./curve";
  *  - each wallet's insurance claim (net realized loss on the coin, minus what it was refunded).
  */
 
-/** Wallets the ledger never treats as traders: the treasury (buybacks) and pool vaults. */
+/** Wallets the ledger never treats as traders: the treasury (buybacks) and Montra's own contracts. Lowercase. */
 export const SYSTEM = new Set<string>();
-export const setSystemWallets = (wallets: string[]) => wallets.forEach((w) => SYSTEM.add(w));
+export const setSystemWallets = (wallets: string[]) => wallets.forEach((w) => SYSTEM.add(w.toLowerCase()));
 
 export const getCoin = (mint: string) => one<CoinRow>("SELECT * FROM coin WHERE mint = ?", mint);
-export const coinByPool = (pool: string) => one<CoinRow>("SELECT * FROM coin WHERE pool = ? OR damm_pool = ?", pool, pool);
+export const coinByPool = (pool: string) => one<CoinRow>("SELECT * FROM coin WHERE pool = ?", pool);
 
 export type LaunchRecord = {
   mint: string;
@@ -42,19 +42,23 @@ export type LaunchRecord = {
   uri: string;
   creator: string;
   createdAt: number;
+  /** The pool's seed in whole units: √ of the opening price, √ of the graduation price, and its liquidity. */
   sqrtStart: number;
-  sqrtMig: number;
+  sqrtGrad: number;
   liquidity: number;
+  /** Quote the pool has taken in when it graduates, raw. */
   threshold: bigint;
   supply: bigint;
+  hook?: string;
+  quoteIs0?: boolean;
 };
 
 export function recordLaunch(l: LaunchRecord) {
   if (getCoin(l.mint)) return;
   run(
     `INSERT INTO coin (mint, pool, config, quote, name, symbol, image, description, website, twitter, telegram, uri, creator, created_at,
-       supply, sqrt_start, sqrt_mig, liquidity, sqrt_price, threshold, price)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       supply, sqrt_start, sqrt_mig, liquidity, sqrt_price, threshold, price, hook, quote_is0)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     l.mint,
     l.pool,
     l.config,
@@ -71,12 +75,19 @@ export function recordLaunch(l: LaunchRecord) {
     l.createdAt,
     l.supply,
     l.sqrtStart,
-    l.sqrtMig,
+    l.sqrtGrad,
     l.liquidity,
     l.sqrtStart,
     l.threshold,
     l.sqrtStart * l.sqrtStart,
+    l.hook ?? "",
+    l.quoteIs0 ?? true,
   );
+}
+
+/** Graduation: the pool passed its line. Nothing moves and no fee changes; it is never undone. */
+export function markGraduated(mint: string, ts: number) {
+  run("UPDATE coin SET graduated = 1, graduated_at = ? WHERE mint = ? AND graduated = 0", ts, mint);
 }
 
 export type TradeRecord = {
@@ -89,13 +100,13 @@ export type TradeRecord = {
   tokenAmount: bigint;
   /** The whole 3% fee, raw quote. */
   fee: bigint;
-  /** The treasury's share of the fee (after Meteora's protocol share), raw quote. */
+  /** The treasury's part of the fee (after Montra's 0.4% of the trade), raw quote. */
   claimable: bigint;
   /** Pool price after the trade, quote per coin, whole units. */
   price: number;
   sqrtPrice?: number;
+  /** Quote the pool has taken in since its opening, raw: what the progress to graduation counts. */
   quoteReserve?: bigint;
-  damm?: { base: number; quote: number };
   ts: number;
   tx: string;
 };
@@ -108,7 +119,7 @@ export function recordTrade(t: TradeRecord): boolean {
     const c = getCoin(t.coin);
     if (!c) return false;
     const q = quoteRow(c.quote);
-    const qDec = q?.decimals ?? 9;
+    const qDec = q?.decimals ?? 18;
     const usdPerQuote = q?.usd ?? 0;
     const kind = SYSTEM.has(t.wallet) ? "buyback" : "trade";
     const quoteUi = toUi(t.quoteAmount, qDec);
@@ -116,14 +127,11 @@ export function recordTrade(t: TradeRecord): boolean {
 
     run(
       `UPDATE coin SET price = ?, sqrt_price = COALESCE(?, sqrt_price), quote_reserve = COALESCE(?, quote_reserve),
-         damm_base = COALESCE(?, damm_base), damm_quote = COALESCE(?, damm_quote),
          volume_usd = volume_usd + ?, trades = trades + 1, last_trade_at = MAX(COALESCE(last_trade_at, 0), ?),
          fees_pending = ? WHERE mint = ?`,
       t.price,
       t.sqrtPrice ?? null,
       t.quoteReserve !== undefined ? t.quoteReserve.toString() : null,
-      t.damm?.base ?? null,
-      t.damm?.quote ?? null,
       usd,
       t.ts,
       (big(c.fees_pending) + t.claimable).toString(),
@@ -222,18 +230,22 @@ function applyToPosition(c: CoinRow, t: TradeRecord): bigint | null {
   );
   if (owedAfter > owedBefore && owedAfter > 0n) {
     const q = quoteRow(c.quote);
-    const ui = toUi(owedAfter, q?.decimals ?? 9);
+    const ui = toUi(owedAfter, q?.decimals ?? 18);
     notify(t.wallet, c.mint, "claim_queued", `Loss on $${c.symbol} insured`, `${fmt(ui)} ${q?.symbol ?? ""} is owed to you. Refunds are sent to your wallet automatically from the coin's insurance pool.`, t.ts);
   }
   return pnl;
 }
 
 // ---------------------------------------------------------------- treasury moves
+// Each is recorded once per transaction. On Elysium a treasury transaction can land after the server that sent it has
+// stopped waiting (or restarted), so the engine reports it when it finds the receipt and the keeper reports it too:
+// whichever comes second changes nothing.
 
 /** Fees the treasury claimed for a coin: half to its Equalizer reserve, half to its insurance pool. */
 export function recordFeeClaim(mint: string, amount: bigint, ts: number, txSig: string) {
   if (amount <= 0n) return;
   tx(() => {
+    if (txSig && one("SELECT 1 FROM fee_claim WHERE tx = ? AND coin = ?", txSig, mint)) return;
     const c = getCoin(mint)!;
     const { equalizer, insurance } = splitFees(amount);
     const pending = big(c.fees_pending) - amount;
@@ -253,6 +265,7 @@ export function recordFeeClaim(mint: string, amount: bigint, ts: number, txSig: 
 /** A buyback: `spent` quote from the coin's reserve bought `tokens`, which were burned. */
 export function recordBurn(mint: string, spent: bigint, tokens: bigint, ts: number, txSig: string) {
   tx(() => {
+    if (txSig && one("SELECT 1 FROM burn WHERE tx = ? AND coin = ?", txSig, mint)) return;
     const c = getCoin(mint)!;
     const potBefore = potOf(big(c.eq_profit), big(c.eq_spent));
     const reserve = big(c.eq_reserve) - spent;
@@ -272,8 +285,10 @@ export function recordBurn(mint: string, spent: bigint, tokens: bigint, ts: numb
 /** A refund sent to a wallet from the coin's insurance pool. */
 export function recordPayout(mint: string, wallet: string, amount: bigint, ts: number, txSig: string) {
   tx(() => {
+    if (txSig && one("SELECT 1 FROM payout WHERE tx = ? AND coin = ? AND wallet = ?", txSig, mint, wallet)) return;
     const c = getCoin(mint)!;
-    const claim = one<ClaimRow>("SELECT * FROM claim WHERE coin = ? AND wallet = ?", mint, wallet)!;
+    const claim = one<ClaimRow>("SELECT * FROM claim WHERE coin = ? AND wallet = ?", mint, wallet);
+    if (!claim) return;
     const paid = big(claim.paid) + amount;
     const remaining = big(claim.loss) - paid;
     const full = remaining <= 0n;
@@ -291,7 +306,7 @@ export function recordPayout(mint: string, wallet: string, amount: bigint, ts: n
       txSig,
     );
     const q = quoteRow(c.quote);
-    const dec = q?.decimals ?? 9;
+    const dec = q?.decimals ?? 18;
     const sym = q?.symbol ?? "";
     if (full) {
       notify(wallet, mint, "refund_full", `Refunded in full on $${c.symbol}`, `${fmt(toUi(amount, dec))} ${sym} was sent to your wallet. Your loss on $${c.symbol} is now fully covered.`, ts);
@@ -335,5 +350,5 @@ export const claimQueue = (mint: string) =>
 
 export const usdOf = (raw: bigint | string, quote: string) => {
   const q = quoteRow(quote);
-  return toUi(typeof raw === "string" ? big(raw) : raw, q?.decimals ?? 9) * (q?.usd ?? quoteUsd(quote));
+  return toUi(typeof raw === "string" ? big(raw) : raw, q?.decimals ?? 18) * (q?.usd ?? quoteUsd(quote));
 };

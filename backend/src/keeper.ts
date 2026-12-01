@@ -1,13 +1,13 @@
 import { CLAIM_MIN_USD, equalizerPolicy, equalizerSpend, insurancePayout, insurancePolicy } from "@eq/shared";
 import { log } from "./config";
 import { all, big, run, type CoinRow } from "./db";
-import { now, type Engine, type Job } from "./engine";
+import { Busy, Resting, now, type Engine, type Job } from "./engine";
 import { lease } from "./lease";
 import { claimQueue, getCoin, potRaw, recordBurn, recordFeeClaim, recordPayout, usdOf } from "./ledger";
 import { quoteRow } from "./prices";
 
 /**
- * The keeper: the treasury's three loops, the same for the demo and for the chain.
+ * The keeper: the treasury's three loops, the same for the demo and for Elysium.
  *  1. claim     — pull each coin's accrued 3% fees into the treasury and split them 50/50
  *  2. equalize  — while a coin's profit pot is above zero, buy the coin back with its Equalizer reserve and burn it
  *  3. insure    — refund queued losses from the coin's insurance pool, oldest first: in full when the pool covers
@@ -16,6 +16,25 @@ import { quoteRow } from "./prices";
 
 /** True once this server is stopping for an update: finish the current coin, leave the rest to the next leader. */
 const handingOver = () => lease.state === "stopping";
+
+/**
+ * What to do when a treasury move throws. On Elysium the treasury sends one transaction at a time and each takes
+ * about 30 seconds to land, so "busy" is ordinary: the tick ends and the next one carries on (said once a minute).
+ * Returns true when the tick should stop.
+ */
+let busySaidAt = 0;
+function failed(what: string, e: unknown): boolean {
+  if (e instanceof Resting) return false;
+  if (e instanceof Busy) {
+    if (Date.now() - busySaidAt > 60_000) {
+      busySaidAt = Date.now();
+      log(`keeper: ${e.message}`);
+    }
+    return true;
+  }
+  log(`${what}: ${(e as Error).message}`);
+  return false;
+}
 
 /** USD -> raw quote units of a coin's quote, at the quote's live price. */
 const usdToRaw = (c: CoinRow, usd: number) => {
@@ -34,7 +53,7 @@ export async function claimTick(engine: Engine) {
       // nothing claimable on-chain means the estimate is stale (already claimed elsewhere); start over
       else run("UPDATE coin SET fees_pending = '0' WHERE mint = ?", c.mint);
     } catch (e) {
-      log(`claim ${c.symbol}: ${(e as Error).message}`);
+      if (failed(`claim ${c.symbol}`, e)) return;
     }
   }
 }
@@ -50,13 +69,11 @@ export async function equalizeTick(engine: Engine) {
       minChunk: usdToRaw(c, equalizerPolicy.minChunkUsd),
     });
     if (spend === 0n) continue;
-    // a completed curve can't trade until it has migrated to DAMM v2
-    if (c.graduated && !c.damm_pool) continue;
     try {
       const r = await engine.buyAndBurn(c, spend, equalizerPolicy.slippageBps);
       if (r.spent > 0n) recordBurn(c.mint, r.spent, r.tokens, now(), r.tx);
     } catch (e) {
-      log(`equalize ${c.symbol}: ${(e as Error).message}`);
+      if (failed(`equalize ${c.symbol}`, e)) return;
     }
   }
 }
@@ -86,14 +103,14 @@ export async function insureTick(engine: Engine) {
       const sent = await engine.payout(c, items);
       for (const s of sent) recordPayout(c.mint, s.wallet, s.amount, now(), s.tx);
     } catch (e) {
-      log(`insure ${c.symbol}: ${(e as Error).message}`);
+      if (failed(`insure ${c.symbol}`, e)) return;
     }
   }
 }
 
 /**
- * One loop for every treasury move: claims, buybacks and refunds never run at the same time, so a claim's
- * before/after balance reading can't be skewed by a refund or a buyback leaving the same wallet mid-claim.
+ * One loop for every treasury move: claims, buybacks and refunds never run at the same time, and on Elysium the
+ * treasury may only have one transaction on its way at once.
  */
 export const keeperJobs = (engine: Engine): Job[] => {
   const last = { claim: 0, equalize: 0, insure: 0 };

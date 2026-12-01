@@ -1,19 +1,19 @@
 "use client";
 
 import Link from "next/link";
-import { explorer } from "@eq/shared";
+import { links } from "@eq/shared";
 import { useRuntime } from "@/app/providers";
 import { CopyAddress } from "./Copy";
 import { Wordmark } from "./LogoMark";
 
 export function Footer() {
-  const { treasury, cluster, demo } = useRuntime();
+  const { treasury, demo } = useRuntime();
   return (
     <footer className="border-t border-line mt-24">
       <div className="mx-auto max-w-[1320px] px-4 sm:px-6 py-10 flex flex-col md:flex-row gap-8 md:items-center justify-between">
         <div>
           <Wordmark size={15} />
-          <div className="text-xs text-faint mt-2">Built on Meteora Dynamic Bonding Curve · DAMM v2</div>
+          <div className="text-xs text-faint mt-2">Built on Montra · Elysium</div>
         </div>
         <div className="flex flex-wrap items-center gap-x-6 gap-y-3 text-xs text-faint">
           <Link href="/how" className="hover:text-fg">How it works</Link>
@@ -23,8 +23,8 @@ export function Footer() {
             <span className="inline-flex items-center gap-2">
               Treasury
               {demo ? <CopyAddress value={treasury} /> : (
-                <a href={explorer(cluster).address(treasury)} target="_blank" rel="noreferrer" className="font-mono hover:text-fg">
-                  {treasury.slice(0, 4)}…{treasury.slice(-4)}
+                <a href={links.wallet(treasury)} target="_blank" rel="noreferrer" className="font-mono hover:text-fg">
+                  {treasury.slice(0, 6)}…{treasury.slice(-4)}
                 </a>
               )}
             </span>

@@ -18,14 +18,14 @@ const NAV = [
   { href: "/how", label: "How it works" },
 ];
 
-/** Demo or devnet, shown next to the wallet so nobody mistakes it for mainnet. Nothing on mainnet. */
+/** Shown next to the wallet in the demo, so nobody mistakes it for the real market. Nothing on Elysium. */
 function Network() {
-  const { demo, cluster } = useRuntime();
-  if (!demo && cluster !== "devnet") return null;
+  const { demo } = useRuntime();
+  if (!demo) return null;
   return (
     <span className="hidden xl:inline-flex h-7 items-center gap-1.5 px-2.5 rounded-full border border-line text-[11px] font-medium text-muted">
-      <span className={clsx("size-1.5 rounded-full", demo ? "bg-burn" : "bg-gold")} />
-      {demo ? "Demo" : "Devnet"}
+      <span className="size-1.5 rounded-full bg-burn" />
+      Demo
     </span>
   );
 }

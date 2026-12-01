@@ -1,742 +1,931 @@
-import { existsSync, readFileSync } from "node:fs";
-import { CpAmm, SwapMode as DammSwapMode, getUnClaimLpFee } from "@meteora-ag/cp-amm-sdk";
+import { randomBytes } from "node:crypto";
 import {
-  ActivationType,
-  DAMM_V2_MIGRATION_FEE_ADDRESS,
-  DynamicBondingCurveClient,
-  MigrationFeeOption,
-  SwapMode,
-  deriveDbcPoolAddress,
-  getCurrentPoint,
-} from "@meteora-ag/dynamic-bonding-curve-sdk";
+  BaseError,
+  ContractFunctionRevertedError,
+  ExecutionRevertedError,
+  InsufficientFundsError,
+  RpcRequestError,
+  createPublicClient,
+  decodeErrorResult,
+  defineChain,
+  encodeFunctionData,
+  formatEther,
+  getAbiItem,
+  http,
+  keccak256,
+  maxUint256,
+  parseEventLogs,
+  stringToHex,
+  zeroHash,
+  type Address,
+  type Hex,
+  type TransactionReceipt,
+} from "viem";
+import { privateKeyToAccount, type PrivateKeyAccount } from "viem/accounts";
 import {
-  ASSOCIATED_TOKEN_PROGRAM_ID,
-  ExtensionType,
-  TOKEN_2022_PROGRAM_ID,
-  TOKEN_PROGRAM_ID,
-  createAssociatedTokenAccountIdempotentInstruction,
-  createBurnCheckedInstruction,
-  createCloseAccountInstruction,
-  createTransferCheckedInstruction,
-  getExtensionTypes,
-  getMint,
-  getTransferFeeConfig,
-  unpackMint,
-  type Mint,
-} from "@solana/spl-token";
-import {
-  ComputeBudgetProgram,
-  Connection,
-  Keypair,
-  PublicKey,
-  SystemProgram,
-  Transaction,
-  TransactionInstruction,
-  type VersionedTransactionResponse,
-} from "@solana/web3.js";
-import BN from "bn.js";
-import bs58 from "bs58";
-import {
+  CHAIN_ID,
+  CHAIN_NAME,
   COIN_DECIMALS,
-  CONFIG_DRIFT_BPS,
-  GRADUATION_MCAP_USD,
-  NATIVE_MINT,
-  START_MCAP_USD,
+  MONTRA_REGISTRY,
+  MONTRA_RPC,
+  NATIVE,
+  NATIVE_SYMBOL,
+  TAX_BPS,
+  isAddress,
+  mediaUrl,
   type Balances,
+  type Call,
   type LaunchRequest,
   type LaunchResponse,
-  type PairSetup,
   type SwapQuote,
   type SwapRequest,
   type SwapResponse,
   type SwapSide,
-  type TxEnvelope,
 } from "@eq/shared";
 import { config, log } from "../config";
-import { all, big, kvGet, kvSet, one, run, type CoinRow, type ConfigRow } from "../db";
-import { SUPPLY_RAW } from "../curve";
-import { UserError, type Engine, type Job } from "../engine";
-import { coinByPool, getCoin, recordLaunch, recordTrade, setSystemWallets } from "../ledger";
-import { activeConfig, configCurve, currentTargets, quoteDecimals, quoteRow } from "../prices";
-import { accountKeys, asBig, asKey, decodeEvents, field, priceFromQ64, swapsOf } from "./events";
-import { configParams } from "./params";
+import { collected, curveBuy, curveSell, priceOf, toRaw, toUi } from "../curve";
+import { all, big, kvDel, kvGet, kvSet, run, type CoinRow } from "../db";
+import { Busy, Resting, UserError, now, type Engine, type Job } from "../engine";
+import { lease } from "../lease";
+import { coinByPool, getCoin, markGraduated, recordBurn, recordFeeClaim, recordLaunch, recordPayout, recordTrade, setSystemWallets } from "../ledger";
+import { quoteRow, refreshPrices } from "../prices";
+import { factoryAbi, errorsAbi, hookAbi, lensAbi, poolManagerAbi, registryAbi, routerAbi, tokenAbi } from "./abi";
 
-const MEMO_PROGRAM_ID = new PublicKey("MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr");
-/** DBC errors meaning Meteora refuses the quote mint itself (by name, or Anchor's hex code). */
-const QUOTE_REJECTED = /\b(InvalidQuoteMint|UnsupportNativeMintToken2022|InvalidTokenBadge|QuoteMintHasNonZeroTransferFee)\b|custom program error: 0x(1778|178c|17c0|17c1)\b/i;
-const LOW_SOL = /insufficient lamports|insufficient funds|no record of a prior credit/i;
-/** Token-2022 extensions Meteora takes on a quote without a token badge. */
-const PLAIN_EXTENSIONS = [ExtensionType.MetadataPointer, ExtensionType.TokenMetadata, ExtensionType.TransferFeeConfig];
-const MAX_INGEST_TRIES = 5;
+/**
+ * Equalize on Elysium, through Montra.
+ *
+ *  - A launch is one call to Montra's factory that names the treasury as the wallet the pool's fees pay.
+ *  - A trade is one swap through Montra's router. Users sign in their own wallets; this engine only builds the calls.
+ *  - The indexer finds Equalize's pools by that fee recipient, then reads every swap in them: the pool manager's
+ *    `Swap`, the hook's `FeeAccrued` beside it, and who traded.
+ *  - The treasury's own moves (claim fees, buy back, burn, refund) are signed here and sent through Montra's RPC,
+ *    which posts them into the rollup's inbox. They land about 30 seconds later and only one may be on its way at a
+ *    time, so each is written to a journal before it is sent: whatever happens to this server, the next one finds
+ *    out how it ended before sending anything else, and nothing is ever paid twice.
+ */
 
-const hasTransferFee = (mint: Mint) => {
-  const fee = getTransferFeeConfig(mint);
-  return (
-    !!fee &&
-    (!fee.transferFeeConfigAuthority.equals(PublicKey.default) || fee.olderTransferFee.transferFeeBasisPoints > 0 || fee.newerTransferFee.transferFeeBasisPoints > 0)
-  );
+export const elysium = defineChain({
+  id: CHAIN_ID,
+  name: CHAIN_NAME,
+  nativeCurrency: { name: NATIVE_SYMBOL, symbol: NATIVE_SYMBOL, decimals: 18 },
+  rpcUrls: { default: { http: [MONTRA_RPC] } },
+  contracts: { multicall3: { address: "0xcA11bde05977b3631167028862bE2a173976CA11" } },
+});
+
+export function loadTreasury(key: string): PrivateKeyAccount {
+  const k = key.startsWith("0x") ? key : `0x${key}`;
+  if (!/^0x[0-9a-fA-F]{64}$/.test(k))
+    throw new Error("TREASURY_KEY must be the treasury wallet's private key on Elysium: 64 hex characters, as MetaMask or Rabby export it. (A Solana key from Phantom won't work.)");
+  return privateKeyToAccount(k as Hex);
+}
+
+const lower = (a: string) => a.toLowerCase();
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const abs = (x: bigint) => (x < 0n ? -x : x);
+const hex32 = () => `0x${randomBytes(32).toString("hex")}` as Hex;
+
+/** HYPE the treasury keeps back for gas when it spends HYPE-paired reserves. */
+const GAS_FLOAT = 20_000_000_000_000_000n; // 0.02
+/** Blocks per log query: Montra's RPC allows 100,000 when the query names a contract and an indexed topic. */
+const SPAN = 90_000n;
+const CURSOR = "chain:cursor";
+const PENDING = "chain:pending";
+const TO_BURN = "chain:toburn:";
+
+/**
+ * The journal: the one treasury transaction that may be on its way. It is one nonce's worth of intent. If the first
+ * signed copy can't get through, the same intent is signed again at the same nonce, so at most one copy can ever run.
+ */
+type Pending = {
+  kind: "claim" | "buy" | "burn" | "refund" | "approve";
+  coin: string;
+  wallet?: string;
+  amount?: string;
+  nonce: number;
+  /** When it was first sent, and last sent again. Unix seconds. */
+  at: number;
+  sentAt: number;
+  to: Address;
+  data?: Hex;
+  value: string;
+  gas: string;
+  /** Every signed copy's hash, and the latest copy's bytes (sending the same bytes again is harmless). */
+  hashes: Hex[];
+  raw: Hex;
 };
 
-/** The treasury keypair: a path to a solana-keygen JSON file, or a base58 secret key. */
-export function loadTreasury(spec: string): Keypair {
-  if (existsSync(spec)) return Keypair.fromSecretKey(Uint8Array.from(JSON.parse(readFileSync(spec, "utf8")) as number[]));
-  try {
-    return Keypair.fromSecretKey(bs58.decode(spec));
-  } catch {
-    throw new Error("TREASURY_KEY is missing or not a valid private key. Paste the treasury wallet's private key (Phantom: Settings > your account > Show Private Key).");
+type PoolKey = { currency0: Address; currency1: Address; fee: number; tickSpacing: number; hooks: Address };
+
+/** A treasury transaction that can't run as it stands: it would revert, or Montra's RPC refused it for what it is. */
+class Unsendable extends Error {}
+
+/** The pool's price in whole quote units per whole coin, from Uniswap's sqrtPriceX96 (raw currency1 per raw currency0). */
+function priceFromSqrtX96(sqrtPriceX96: bigint, quoteIs0: boolean, quoteDecimals: number) {
+  const s = Number(sqrtPriceX96) / 2 ** 96;
+  const p = s * s;
+  return (quoteIs0 ? 1 / p : p) * 10 ** (COIN_DECIMALS - quoteDecimals);
+}
+
+const REFUSALS: Record<string, string> = {
+  TooLittleReceived: "The price moved past your slippage. Try again, or allow a little more.",
+  FirstBuySlippage: "The price moved past your slippage. Try again, or allow a little more.",
+  PastOpening: "That sale would take the price under the coin's opening price. Try a smaller amount.",
+  PartialFillRejected: "The pool can't fill that size. Try a smaller amount.",
+  Expired: "That took too long to reach Elysium. Try again.",
+  LaunchesPaused: "Montra has paused new launches for now. Try again later.",
+  ConfigDisabled: "Montra has switched this pair off for new launches. Pick another pair.",
+  InvalidConfigId: "Montra has switched this pair off for new launches. Pick another pair.",
+  QuoteNotEnabled: "Montra has switched this pair off for new launches. Pick another pair.",
+  EmptyString: "Give your coin a name and a ticker.",
+};
+
+/** What a failed read or simulation means, in words for the person trading. */
+function explain(e: unknown): string {
+  if (e instanceof UserError) return e.message;
+  if (e instanceof BaseError) {
+    const r = e.walk((x) => x instanceof ContractFunctionRevertedError);
+    if (r instanceof ContractFunctionRevertedError) {
+      let name = r.data?.errorName ?? "";
+      let args = (r.data?.args ?? []) as readonly unknown[];
+      for (let i = 0; i < 3 && (name === "UnexpectedRevert" || name === "WrappedError"); i++) {
+        try {
+          const inner = decodeErrorResult({ abi: errorsAbi, data: (name === "UnexpectedRevert" ? args[0] : args[2]) as Hex });
+          name = inner.errorName;
+          args = (inner.args ?? []) as readonly unknown[];
+        } catch {
+          break;
+        }
+      }
+      if (REFUSALS[name]) return REFUSALS[name]!;
+      if (name) return `Montra refused this (${name}).`;
+    }
+    const text = `${e.shortMessage} ${e.details ?? ""}`;
+    if (/insufficient (funds|balance)|exceeds (the )?balance/i.test(text)) return `Not enough ${NATIVE_SYMBOL} in your wallet for this and its gas.`;
+    return e.shortMessage.split("\n")[0]!.slice(0, 160);
   }
+  return (e as Error).message.split("\n")[0]!.slice(0, 160);
 }
 
 /**
- * The launchpad on Solana. Pools are Meteora DBC pools (DAMM v2 after graduation). There is no custom program: the
- * treasury is a plain wallet the backend holds the key to, set as the fee claimer of every config. Users sign their
- * own launches and swaps; the treasury signs its claims, buybacks + burns, and refunds.
+ * Why Montra's RPC refused a send (`data.montra`), and for how long it asked the sender to wait. `answered` is false
+ * when no answer came back at all (a timeout, a dropped connection): the send may have been taken all the same.
  */
+function refusal(e: unknown): { code: string; text: string; retryAfter?: number; answered: boolean } {
+  let data: { montra?: string; retryAfter?: number } | undefined;
+  let text = (e as Error).message;
+  const answered = e instanceof BaseError && !!e.walk((x) => x instanceof RpcRequestError);
+  if (e instanceof BaseError) {
+    const hit = e.walk((x) => typeof (x as { data?: unknown }).data === "object" && !!(x as { data?: { montra?: string } }).data?.montra) as { data?: typeof data } | null;
+    data = hit?.data;
+    text = e.details || e.shortMessage;
+  }
+  const code = String(data?.montra ?? "");
+  const temporary = ["limit", "budget", "paused", "busy", "nodes", "barred", "not-posted"].includes(code);
+  return { code, text: `${code ? `${code}: ` : ""}${text}`.split("\n")[0]!.slice(0, 200), retryAfter: temporary ? Number(data?.retryAfter) || 30 : undefined, answered };
+}
+
 export class ChainEngine implements Engine {
   readonly demo = false;
   readonly treasury: string;
-  private conn: Connection;
-  private dbc: DynamicBondingCurveClient;
-  private damm: CpAmm;
-  private programs = new Map<string, PublicKey>();
-  private configInFlight = new Map<string, Promise<ConfigRow>>();
+  /** Reads. Calls made together travel as one request (Montra's RPC takes 50 a batch). */
+  private pub = createPublicClient({ chain: elysium, transport: http(MONTRA_RPC, { timeout: 20_000, retryCount: 2, batch: { batchSize: 25, wait: 8 } }) });
+  /** Sends go alone, never in a batch, and are never retried blindly. */
+  private sender = createPublicClient({ chain: elysium, transport: http(MONTRA_RPC, { timeout: 30_000, retryCount: 0 }) });
+  private at = { factory: "" as Address, router: "" as Address, lens: "" as Address, poolManager: "" as Address };
+  private hooks = new Set<string>();
+  /** Montra's and Uniswap's own contracts: never the trader, whatever a transfer says. */
+  private contracts = new Set<string>();
+  private keys = new Map<string, PoolKey>();
+  private times = new Map<bigint, number>();
+  private balanceCache = new Map<string, { at: number; v: Balances }>();
+  private queue: Promise<unknown> = Promise.resolve();
+  private syncing: Promise<void> | null = null;
+  private pausedUntil = 0;
+  private resting = new Map<string, number>();
+  private upkeeps = 0;
+  /** How long a send waits for its receipt, how often it looks, and after how many seconds a silent one is posted again. */
+  private patience = { land: 150_000, poll: 2_000, resend: 180 };
+  private noted = new Map<string, number>();
 
-  constructor(private key: Keypair) {
-    this.treasury = key.publicKey.toBase58();
-    this.conn = new Connection(config.rpc, "confirmed");
-    this.dbc = new DynamicBondingCurveClient(this.conn, "confirmed");
-    this.damm = new CpAmm(this.conn);
+  constructor(private account: PrivateKeyAccount) {
+    this.treasury = lower(account.address);
+  }
+
+  private get me() {
+    return this.account.address;
+  }
+
+  /** Logs a standing condition at most once every ten minutes. */
+  private note(id: string, message: string) {
+    if (Date.now() - (this.noted.get(id) ?? 0) < 600_000) return;
+    this.noted.set(id, Date.now());
+    log(message);
   }
 
   async start() {
+    const chainId = await this.pub.getChainId();
+    if (chainId !== CHAIN_ID) throw new Error(`${MONTRA_RPC} answered for chain ${chainId}, not Elysium (${CHAIN_ID})`);
+    await this.readAddresses();
     setSystemWallets([this.treasury]);
-    const sol = (await this.conn.getBalance(this.key.publicKey)) / 1e9;
-    if (sol < 0.05) log(`warning: the treasury holds ${sol} SOL. Fund it (~0.5 SOL) so it can pay for configs, claims, buybacks and refunds.`);
+    if (!kvGet(CURSOR)) kvSet(CURSOR, config.startBlock ? BigInt(config.startBlock) - 1n : await this.pub.getBlockNumber());
+    const hype = await this.pub.getBalance({ address: this.me });
+    log(`elysium: treasury ${this.treasury} holds ${formatEther(hype)} ${NATIVE_SYMBOL}`);
+    if (hype < GAS_FLOAT) log(`elysium: the treasury needs a little ${NATIVE_SYMBOL} on Elysium for gas (0.1 is plenty) before it can claim fees, buy back or refund`);
+  }
+
+  /** Every address but the registry's is read from the registry by name, as Montra asks. */
+  private async readAddresses() {
+    const get = (k: string) => this.pub.readContract({ address: MONTRA_REGISTRY, abi: registryAbi, functionName: "get", args: [stringToHex(k, { size: 32 })] });
+    const [factory, router, lens, poolManager, universalRouter, permit2, hooks] = await Promise.all([
+      get("factory"),
+      get("router"),
+      get("lens"),
+      get("poolManager"),
+      get("universalRouter"),
+      get("permit2"),
+      this.pub.readContract({ address: MONTRA_REGISTRY, abi: registryAbi, functionName: "hooks" }),
+    ]);
+    this.at = { factory, router, lens, poolManager };
+    this.hooks = new Set(hooks.map(lower));
+    this.contracts = new Set([factory, router, lens, poolManager, universalRouter, permit2, ...hooks, NATIVE].map(lower));
   }
 
   jobs(): Job[] {
     return [
-      { name: "index", ms: config.pollMs, run: () => this.poll() },
-      { name: "migrate", ms: 60_000, run: () => this.migrateCompleted() },
+      { name: "indexer", ms: 4_000, run: () => this.sync() },
+      { name: "treasury upkeep", ms: 60_000, run: () => this.upkeep() },
     ];
   }
 
-  // ---------------------------------------------------------------- plumbing
+  // ---------------------------------------------------------------- reads for the site
 
-  private pk = (s: string) => new PublicKey(s);
-
-  private async tokenProgram(mint: string): Promise<PublicKey> {
-    if (mint === NATIVE_MINT) return TOKEN_PROGRAM_ID;
-    let p = this.programs.get(mint);
-    if (!p) {
-      const info = await this.conn.getAccountInfo(this.pk(mint));
-      if (!info) throw new Error(`mint ${mint} not found`);
-      p = info.owner;
-      this.programs.set(mint, p);
-    }
-    return p;
-  }
-
-  private ata(owner: string | PublicKey, mint: string, program: PublicKey) {
-    return PublicKey.findProgramAddressSync(
-      [(typeof owner === "string" ? this.pk(owner) : owner).toBuffer(), program.toBuffer(), this.pk(mint).toBuffer()],
-      ASSOCIATED_TOKEN_PROGRAM_ID,
-    )[0];
-  }
-
-  private memo(text: string) {
-    return new TransactionInstruction({ programId: MEMO_PROGRAM_ID, keys: [{ pubkey: this.key.publicKey, isSigner: true, isWritable: false }], data: Buffer.from(text, "utf8") });
-  }
-
-  /** Signs with the treasury (and any extra keys) and sends; waits for confirmation. */
-  private async send(tx: Transaction, extra: Keypair[] = []): Promise<string> {
-    const { blockhash, lastValidBlockHeight } = await this.conn.getLatestBlockhash("confirmed");
-    if (!tx.instructions.some((i) => i.programId.equals(ComputeBudgetProgram.programId)))
-      tx.instructions.unshift(ComputeBudgetProgram.setComputeUnitPrice({ microLamports: config.priorityMicrolamports }));
-    tx.feePayer = this.key.publicKey;
-    tx.recentBlockhash = blockhash;
-    tx.sign(this.key, ...extra);
-    const sig = await this.conn.sendRawTransaction(tx.serialize(), { maxRetries: 3 });
-    const res = await this.conn.confirmTransaction({ signature: sig, blockhash, lastValidBlockHeight }, "confirmed").catch(async (e: Error) => {
-      // the confirmation can time out on a transaction that landed: ask once before calling it failed
-      const status = await this.conn.getSignatureStatus(sig, { searchTransactionHistory: true });
-      if (status.value?.confirmationStatus && !status.value.err) return { value: { err: null } };
-      throw e;
-    });
-    if (res.value.err) throw new Error(`transaction ${sig} failed: ${JSON.stringify(res.value.err)}`);
-    return sig;
-  }
-
-  /** A transaction for the user's wallet to sign, partially signed by any keys it needs (a new mint, a config). */
-  private async forUser(tx: Transaction, user: string, cosigners: Keypair[] = []): Promise<TxEnvelope> {
-    const { blockhash, lastValidBlockHeight } = await this.conn.getLatestBlockhash("confirmed");
-    if (!tx.instructions.some((i) => i.programId.equals(ComputeBudgetProgram.programId)))
-      tx.instructions.unshift(ComputeBudgetProgram.setComputeUnitPrice({ microLamports: config.priorityMicrolamports }));
-    tx.feePayer = this.pk(user);
-    tx.recentBlockhash = blockhash;
-    if (cosigners.length) tx.partialSign(...cosigners);
-    return { tx: tx.serialize({ requireAllSignatures: false, verifySignatures: false }).toString("base64"), demo: false, lastValidBlockHeight };
-  }
-
-  /** The treasury's quote ATA as the referral account, so Meteora's referral rebate comes back to the treasury too. */
-  private async referral(quote: string): Promise<PublicKey | null> {
-    const program = await this.tokenProgram(quote);
-    const ata = this.ata(this.key.publicKey, quote, program);
-    if (await this.conn.getAccountInfo(ata)) return ata;
-    const ix = createAssociatedTokenAccountIdempotentInstruction(this.key.publicKey, ata, this.key.publicKey, this.pk(quote), program);
-    this.send(new Transaction().add(ix)).catch((e: Error) => log(`referral ATA ${quote}: ${e.message}`));
-    return null;
-  }
-
-  // ---------------------------------------------------------------- reads
-
-  async balances(owner: string): Promise<Balances> {
-    const pk = this.pk(owner);
-    const [sol, a, b] = await Promise.all([
-      this.conn.getBalance(pk),
-      this.conn.getParsedTokenAccountsByOwner(pk, { programId: TOKEN_PROGRAM_ID }),
-      this.conn.getParsedTokenAccountsByOwner(pk, { programId: TOKEN_2022_PROGRAM_ID }),
+  async balances(owner: string, tokens: string[]): Promise<Balances> {
+    const list = [...new Set(tokens.map(lower).filter((t) => isAddress(t) && t !== NATIVE))].slice(0, 40);
+    const id = `${owner}|${list.join(",")}`;
+    const hit = this.balanceCache.get(id);
+    if (hit && Date.now() - hit.at < 4_000) return hit.v;
+    const [native, held] = await Promise.all([
+      this.pub.getBalance({ address: owner as Address }),
+      list.length
+        ? this.pub.multicall({ contracts: list.map((t) => ({ address: t as Address, abi: tokenAbi, functionName: "balanceOf" as const, args: [owner as Address] as const })) })
+        : Promise.resolve([]),
     ]);
-    const tokens: Record<string, string> = {};
-    for (const acc of [...a.value, ...b.value]) {
-      const info = acc.account.data.parsed.info as { mint: string; tokenAmount: { amount: string } };
-      tokens[info.mint] = (big(tokens[info.mint]) + big(info.tokenAmount.amount)).toString();
-    }
-    return { sol: (BigInt(sol) + big(tokens[NATIVE_MINT])).toString(), tokens };
-  }
-
-  // ---------------------------------------------------------------- configs
-
-  async ensureConfig(quote: string): Promise<ConfigRow> {
-    const q = quoteRow(quote);
-    if (!q || !q.available) throw new UserError("That quote asset isn't available.");
-    const cfg = activeConfig(quote);
-    if (cfg && currentTargets(cfg) && Math.abs(q.usd - cfg.quote_usd) / cfg.quote_usd < CONFIG_DRIFT_BPS / 10_000) return cfg;
-    if (q.category === "custom") {
-      const pending = await this.landedCustomConfig(quote);
-      if (pending) return pending;
-      throw new UserError(`Set up the ${q.symbol} pair first.`);
-    }
-    let p = this.configInFlight.get(quote);
-    if (!p) {
-      p = this.createConfig(quote, q.usd).finally(() => this.configInFlight.delete(quote));
-      this.configInFlight.set(quote, p);
-    }
-    return p;
-  }
-
-  private async buildConfig(quote: string, usd: number, payer: PublicKey) {
-    const program = await this.tokenProgram(quote);
-    const mint = await getMint(this.conn, this.pk(quote), "confirmed", program);
-    const params = configParams(usd, mint.decimals, hasTransferFee(mint));
-    const kp = Keypair.generate();
-    const tx = await this.dbc.partner.createConfig2({
-      ...params,
-      config: kp.publicKey,
-      feeClaimer: this.key.publicKey,
-      leftoverReceiver: this.key.publicKey,
-      quoteMint: this.pk(quote),
-      payer,
-      transferFeeParameters: null,
+    const v: Balances = { native: native.toString(), tokens: {} };
+    list.forEach((t, i) => {
+      const r = held[i];
+      if (r?.status === "success") v.tokens[t] = (r.result as bigint).toString();
     });
-    return { tx, kp, params, decimals: mint.decimals };
+    if (this.balanceCache.size > 2_000) this.balanceCache.clear();
+    this.balanceCache.set(id, { at: Date.now(), v });
+    return v;
   }
 
-  private insertConfig(address: string, quote: string, usd: number, threshold: string, decimals: number) {
-    run("UPDATE config SET active = 0 WHERE quote = ?", quote);
-    run(
-      "INSERT OR IGNORE INTO config (address, quote, quote_usd, threshold, start_mcap, grad_mcap, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-      address,
-      quote,
-      usd,
-      threshold,
-      START_MCAP_USD,
-      GRADUATION_MCAP_USD,
-      Math.floor(Date.now() / 1000),
-    );
-    run("UPDATE quote SET decimals = ? WHERE mint = ?", decimals, quote);
+  /** A pool's key: the two currencies in address order, the dynamic-fee flag, the tick spacing and the hook. It never changes. */
+  private async key(c: CoinRow): Promise<PoolKey> {
+    let k = this.keys.get(c.pool);
+    if (!k) {
+      k = await this.pub.readContract({ address: c.hook as Address, abi: hookAbi, functionName: "poolKey", args: [c.pool as Hex] });
+      this.keys.set(c.pool, k);
+    }
+    return k;
   }
 
-  private async createConfig(quote: string, usd: number) {
-    const symbol = quoteRow(quote)?.symbol ?? quote;
-    const { tx, kp, params, decimals } = await this.buildConfig(quote, usd, this.key.publicKey);
+  /** A buy spends the quote asset, so it swaps from the quote's side of the pool; a sell is the opposite. */
+  private direction = (c: CoinRow, side: SwapSide) => (side === "buy" ? !!c.quote_is0 : !c.quote_is0);
+
+  async swapQuote(c: CoinRow, side: SwapSide, amount: bigint, slippageBps: number): Promise<SwapQuote> {
+    if (amount <= 0n || amount >= 2n ** 128n) throw new UserError("Enter an amount.");
+    let out: bigint;
     try {
-      const sig = await this.send(tx, [kp]);
-      log(`config ${kp.publicKey.toBase58()} for ${symbol} at $${usd} (${sig})`);
+      // the router runs the swap inside the pool manager and undoes it: the answer is exactly what the trade pays out
+      out = (await this.pub.simulateContract({ address: this.at.router, abi: routerAbi, functionName: "quoteExactIn", args: [await this.key(c), this.direction(c, side), amount] })).result;
     } catch (e) {
-      const msg = (e as Error).message;
-      if (QUOTE_REJECTED.test(msg)) {
-        run("UPDATE quote SET available = 0, error = ? WHERE mint = ?", msg.slice(0, 300), quote);
-        throw new UserError("Meteora doesn't accept this quote asset yet.");
-      }
-      if (LOW_SOL.test(msg)) throw new UserError(`Launches on ${symbol} open once the treasury is topped up with SOL.`);
-      throw e;
+      throw new UserError(explain(e));
     }
-    this.insertConfig(kp.publicKey.toBase58(), quote, usd, params.migrationQuoteThreshold.toString(), decimals);
-    return activeConfig(quote)!;
+    if (out <= 0n) throw new UserError("That amount is too small to trade.");
+    const fee = side === "buy" ? (amount * BigInt(TAX_BPS)) / 10_000n : (out * BigInt(TAX_BPS)) / BigInt(10_000 - TAX_BPS);
+    // the price's move, from the pool's own line (the trade's amounts come from the chain, above)
+    const qDec = quoteRow(c.quote)?.decimals ?? 18;
+    const state = { sqrtPrice: c.sqrt_price, liquidity: c.liquidity, sqrtStart: c.sqrt_start };
+    const next = side === "buy" ? curveBuy(state, toUi(amount - fee, qDec)).next : curveSell(state, toUi(amount, COIN_DECIMALS)).next;
+    const before = priceOf(c.sqrt_price);
+    return {
+      side,
+      amountIn: amount.toString(),
+      amountOut: out.toString(),
+      minOut: ((out * BigInt(10_000 - Math.min(slippageBps, 10_000))) / 10_000n).toString(),
+      fee: fee.toString(),
+      feeBps: TAX_BPS,
+      priceImpact: before > 0 ? Math.abs(priceOf(next) - before) / before : 0,
+    };
   }
 
-  async checkQuoteMint(address: string) {
-    const info = await this.conn.getAccountInfo(this.pk(address), "confirmed");
-    if (!info || !(info.owner.equals(TOKEN_PROGRAM_ID) || info.owner.equals(TOKEN_2022_PROGRAM_ID))) throw new UserError("That address isn't a token mint.");
-    const mint = unpackMint(this.pk(address), info, info.owner);
-    if (mint.freezeAuthority) throw new UserError("This token's issuer can freeze accounts (the pool's too). Pick a token without a freeze authority.");
-    if (getExtensionTypes(mint.tlvData).some((e) => !PLAIN_EXTENSIONS.includes(e)) || hasTransferFee(mint))
-      throw new UserError("This token uses Token-2022 features Meteora only allows on tokens it has approved.");
-    this.programs.set(address, info.owner);
-    return { decimals: mint.decimals };
+  private approval(token: string, spender: Address, amount: bigint, symbol: string): Call {
+    return { to: token, data: encodeFunctionData({ abi: tokenAbi, functionName: "approve", args: [spender, amount] }), value: "0", label: `Approve ${symbol}` };
   }
 
-  /** Custom pairs: the launcher's wallet pays the new config's rent, so made-up pairs can't drain the treasury. */
-  async pairSetup(wallet: string, quote: string): Promise<PairSetup> {
-    const q = quoteRow(quote);
-    if (!q || !q.available) throw new UserError("That quote asset isn't available.");
-    const cfg = activeConfig(quote);
-    if (q.category !== "custom") return { tx: null, demo: false, config: cfg?.address ?? null, rentLamports: "0" };
-    const ready = cfg && currentTargets(cfg) && Math.abs(q.usd - cfg.quote_usd) / cfg.quote_usd < CONFIG_DRIFT_BPS / 10_000 ? cfg : await this.landedCustomConfig(quote);
-    if (ready) return { tx: null, demo: false, config: ready.address, rentLamports: "0" };
-    const { tx, kp, params, decimals } = await this.buildConfig(quote, q.usd, this.pk(wallet)).catch((e: Error) => {
-      throw new UserError(`Meteora can't set up a ${q.symbol} pair: ${e.message.slice(0, 160)}`);
+  async swap(c: CoinRow, req: SwapRequest): Promise<SwapResponse> {
+    const amount = big(req.amount);
+    const wallet = req.wallet as Address;
+    const quote = await this.swapQuote(c, req.side, amount, req.slippageBps);
+    const input = req.side === "buy" ? c.quote : c.mint;
+    const symbol = req.side === "buy" ? (quoteRow(c.quote)?.symbol ?? "") : `$${c.symbol}`;
+    const calls: Call[] = [];
+    let have: bigint;
+    if (input === NATIVE) have = await this.pub.getBalance({ address: wallet });
+    else {
+      const token = { address: input as Address, abi: tokenAbi } as const;
+      const [balance, allowance] = await this.pub.multicall({
+        allowFailure: false,
+        contracts: [
+          { ...token, functionName: "balanceOf", args: [wallet] },
+          { ...token, functionName: "allowance", args: [wallet, this.at.router] },
+        ],
+      });
+      have = balance;
+      // approved once per token for Montra's router, so later trades are a single transaction
+      if (allowance < amount) calls.push(this.approval(input, this.at.router, maxUint256, symbol));
+    }
+    if (have < amount) throw new UserError(`Not enough ${symbol}.`);
+    calls.push({
+      to: this.at.router,
+      data: encodeFunctionData({
+        abi: routerAbi,
+        functionName: "swapExactIn",
+        // a send waits in the rollup's inbox for about 30 seconds, sometimes minutes: the minimum out is what protects it
+        args: [{ key: await this.key(c), zeroForOne: this.direction(c, req.side), amountIn: amount, minAmountOut: BigInt(quote.minOut), recipient: wallet, deadline: BigInt(Math.floor(Date.now() / 1000) + 900) }],
+      }),
+      value: input === NATIVE ? amount.toString() : "0",
+      label: req.side === "buy" ? `Buy $${c.symbol}` : `Sell $${c.symbol}`,
     });
-    kvSet(`pending-config:${kp.publicKey.toBase58()}`, JSON.stringify({ quote, usd: q.usd, threshold: params.migrationQuoteThreshold.toString(), decimals, at: Date.now() }));
-    const rent = await this.conn.getMinimumBalanceForRentExemption(this.dbc.program.account.poolConfig.size);
-    return { ...(await this.forUser(tx, wallet, [kp])), config: kp.publicKey.toBase58(), rentLamports: String(rent) };
-  }
-
-  /** A custom pair's config a launcher paid for that has landed since. */
-  private async landedCustomConfig(quote: string) {
-    for (const r of all<{ k: string; v: string }>("SELECT k, v FROM kv WHERE k LIKE 'pending-config:%'")) {
-      const p = JSON.parse(r.v) as { quote: string; usd: number; threshold: string; decimals: number; at: number };
-      if (p.quote !== quote) continue;
-      const address = r.k.slice("pending-config:".length);
-      const info = await this.conn.getAccountInfo(this.pk(address), "confirmed");
-      if (!info?.owner.equals(this.dbc.program.programId)) {
-        if (Date.now() - p.at > 15 * 60_000) run("DELETE FROM kv WHERE k = ?", r.k);
-        continue;
-      }
-      this.insertConfig(address, quote, p.usd, p.threshold, p.decimals);
-      run("DELETE FROM kv WHERE k = ?", r.k);
-      return activeConfig(quote)!;
-    }
-    return undefined;
+    return { calls, demo: false, quote };
   }
 
   // ---------------------------------------------------------------- launch
 
   async launch(req: LaunchRequest, metadataUri: (mint: string) => Promise<string>): Promise<LaunchResponse> {
-    const cfg = await this.ensureConfig(req.quote);
-    const mint = Keypair.generate();
-    const mintAddr = mint.publicKey.toBase58();
-    const uri = await metadataUri(mintAddr);
-    kvSet(`launch:${mintAddr}`, JSON.stringify({ ...req, uri }));
-    const user = this.pk(req.wallet);
-    const initial = big(req.initialBuy);
-    const tx = await this.dbc.creator.createPoolWithFirstBuy({
-      createPoolParam: { name: req.name, symbol: req.symbol, uri, payer: user, poolCreator: user, config: this.pk(cfg.address), baseMint: mint.publicKey },
-      firstBuyParam:
-        initial > 0n
-          ? { buyer: user, receiver: user, buyAmount: new BN(initial.toString()), minimumAmountOut: new BN(0), referralTokenAccount: await this.referral(req.quote) }
-          : undefined,
+    const q = quoteRow(req.quote);
+    if (!q || !q.available) throw new UserError("That pair isn't available right now. Pick another.");
+    const wallet = req.wallet as Address;
+    const firstBuy = big(req.initialBuy);
+    const configId = BigInt(q.config_id);
+    const salt = hex32();
+    const factory = { address: this.at.factory, abi: factoryAbi } as const;
+    const [row, launchFee, enabled, token] = await this.pub.multicall({
+      allowFailure: false,
+      contracts: [
+        { ...factory, functionName: "getConfig", args: [configId] },
+        { ...factory, functionName: "launchFee" },
+        { ...factory, functionName: "launchEnabled" },
+        // the coin's address is fixed by the launcher's wallet and the salt, before anything is sent
+        { ...factory, functionName: "predictTokenAddress", args: [wallet, salt, configId] },
+      ],
     });
-    const pool = deriveDbcPoolAddress(this.pk(req.quote), mint.publicKey, this.pk(cfg.address)).toBase58();
-    return { ...(await this.forUser(tx, req.wallet, [mint])), mint: mintAddr, pool };
-  }
-
-  // ---------------------------------------------------------------- trading
-
-  async swapQuote(c: CoinRow, side: SwapSide, amount: bigint, slippageBps: number): Promise<SwapQuote> {
-    if (c.damm_pool) {
-      const poolState = await this.damm.fetchPoolState(this.pk(c.damm_pool));
-      const time = await this.conn.getBlockTime(await this.conn.getSlot());
-      const q = this.damm.getQuote2({
-        inputTokenMint: side === "buy" ? this.pk(c.quote) : this.pk(c.mint),
-        slippage: slippageBps / 100,
-        currentPoint: new BN(time ?? Math.floor(Date.now() / 1000)),
-        poolState,
-        tokenADecimal: COIN_DECIMALS,
-        tokenBDecimal: quoteDecimals(c.quote),
-        hasReferral: true,
-        swapMode: DammSwapMode.ExactIn,
-        amountIn: new BN(amount.toString()),
-      });
-      const fee = asBig(q.claimingFee) + asBig(q.protocolFee) + asBig(q.compoundingFee) + asBig(q.referralFee);
-      const out = asBig(q.outputAmount);
-      return {
-        side,
-        amountIn: amount.toString(),
-        amountOut: out.toString(),
-        minOut: asBig(q.minimumAmountOut ?? (out * BigInt(10_000 - slippageBps)) / 10_000n).toString(),
-        fee: fee.toString(),
-        feeBps: 300,
-        priceImpact: Number(q.priceImpact.toString()) / 100,
-        venue: "damm",
-      };
+    if (!enabled) throw new UserError(REFUSALS.LaunchesPaused!);
+    if (!row.enabled || row.totalFeePips !== TAX_BPS * 100 || row.earlyBuyFeeWindow !== 0 || lower(row.quote) !== q.mint) {
+      void refreshPrices().catch(() => undefined);
+      throw new UserError("Montra changed this pair's launch settings a moment ago. Try again in a minute.");
     }
-    const [virtualPool, poolConfig] = await Promise.all([this.dbc.state.getPool(c.pool), this.dbc.state.getPoolConfig(c.config)]);
-    if (!virtualPool || !poolConfig) throw new UserError("Pool not found on-chain yet. Try again in a few seconds.");
-    const currentPoint = await getCurrentPoint(this.conn, poolConfig.activationType as ActivationType);
-    const q = this.dbc.pool.swapQuote2({
-      virtualPool,
-      config: poolConfig,
-      swapBaseForQuote: side === "sell",
-      hasReferral: true,
-      eligibleForFirstSwapWithMinFee: false,
-      currentPoint,
-      slippageBps,
-      swapMode: SwapMode.ExactIn,
-      amountIn: new BN(amount.toString()),
-    });
-    const fee = asBig(q.tradingFee) + asBig(q.protocolFee) + asBig(q.referralFee);
-    const out = asBig(q.outputAmount);
-    const before = Number(asBig(virtualPool.poolState.sqrtPrice)) ** 2;
-    const after = Number(asBig(q.nextSqrtPrice)) ** 2;
-    return {
-      side,
-      amountIn: amount.toString(),
-      amountOut: out.toString(),
-      minOut: asBig(q.minimumAmountOut ?? (out * BigInt(10_000 - slippageBps)) / 10_000n).toString(),
-      fee: fee.toString(),
-      feeBps: 300,
-      priceImpact: before > 0 ? Math.abs(after - before) / before : 0,
-      venue: "dbc",
+    const mint = lower(token);
+    const params = {
+      name: req.name,
+      symbol: req.symbol,
+      metadataURI: await metadataUri(mint),
+      profile: { logo: req.image, description: req.description, socials: { telegram: req.telegram ?? "", twitter: req.twitter ?? "", discord: "", website: req.website ?? "", extra: "" } },
+      configId,
+      supply: 0n,
+      salt,
+      // the pool's creator share pays the treasury, which splits it between the Equalizer and Insurance
+      feeRecipients: [this.me],
+      feeShares: [10_000],
+      firstBuyAmount: firstBuy,
+      // the first buy runs inside the launch, before anyone else can trade, so it has no price to slip against
+      firstBuyMinOut: 0n,
+      permit: { deadline: 0n, v: 0, r: zeroHash, s: zeroHash },
     };
-  }
-
-  private async swapTx(c: CoinRow, owner: PublicKey, side: SwapSide, amount: bigint, minOut: bigint) {
-    const referralTokenAccount = await this.referral(c.quote);
-    if (c.damm_pool) {
-      const poolState = await this.damm.fetchPoolState(this.pk(c.damm_pool));
-      return this.damm.swap2({
-        payer: owner,
-        pool: this.pk(c.damm_pool),
-        inputTokenMint: side === "buy" ? poolState.tokenBMint : poolState.tokenAMint,
-        outputTokenMint: side === "buy" ? poolState.tokenAMint : poolState.tokenBMint,
-        tokenAMint: poolState.tokenAMint,
-        tokenBMint: poolState.tokenBMint,
-        tokenAVault: poolState.tokenAVault,
-        tokenBVault: poolState.tokenBVault,
-        tokenAProgram: await this.tokenProgram(poolState.tokenAMint.toBase58()),
-        tokenBProgram: await this.tokenProgram(poolState.tokenBMint.toBase58()),
-        referralTokenAccount,
-        poolState,
-        swapMode: DammSwapMode.ExactIn,
-        amountIn: new BN(amount.toString()),
-        minimumAmountOut: new BN(minOut.toString()),
+    const calls: Call[] = [];
+    let simulate = true;
+    if (!q.native && firstBuy > 0n) {
+      const asset = { address: q.mint as Address, abi: tokenAbi } as const;
+      const [balance, allowance] = await this.pub.multicall({
+        allowFailure: false,
+        contracts: [
+          { ...asset, functionName: "balanceOf", args: [wallet] },
+          { ...asset, functionName: "allowance", args: [wallet, this.at.factory] },
+        ],
       });
-    }
-    return this.dbc.pool.swap2({
-      owner,
-      pool: this.pk(c.pool),
-      swapBaseForQuote: side === "sell",
-      referralTokenAccount,
-      swapMode: SwapMode.ExactIn,
-      amountIn: new BN(amount.toString()),
-      minimumAmountOut: new BN(minOut.toString()),
-    });
-  }
-
-  async swap(c: CoinRow, req: SwapRequest): Promise<SwapResponse> {
-    const amount = big(req.amount);
-    const quote = await this.swapQuote(c, req.side, amount, req.slippageBps);
-    const tx = await this.swapTx(c, this.pk(req.wallet), req.side, amount, big(quote.minOut));
-    return { ...(await this.forUser(tx, req.wallet)), quote };
-  }
-
-  // ---------------------------------------------------------------- treasury: claim, buyback + burn, refunds
-
-  /** Native SOL fees arrive unwrapped; any wSOL left in the treasury (a DAMM claim) is unwrapped too. */
-  private async unwrapSol() {
-    const ata = this.ata(this.key.publicKey, NATIVE_MINT, TOKEN_PROGRAM_ID);
-    if (!(await this.conn.getAccountInfo(ata))) return;
-    await this.send(new Transaction().add(createCloseAccountInstruction(ata, this.key.publicKey, this.key.publicKey, [], TOKEN_PROGRAM_ID)));
-  }
-
-  /** What the treasury holds of a quote right now, raw. */
-  private async treasuryBalance(quote: string) {
-    if (quote === NATIVE_MINT) return BigInt(await this.conn.getBalance(this.key.publicKey));
-    const ata = this.ata(this.key.publicKey, quote, await this.tokenProgram(quote));
-    return this.conn
-      .getTokenAccountBalance(ata, "confirmed")
-      .then((b) => BigInt(b.value.amount))
-      .catch(() => 0n);
-  }
-
-  async claimFees(c: CoinRow) {
-    const before = await this.treasuryBalance(c.quote);
-    let sig = "";
-    // what the program says is claimable, summed over what was claimed
-    let expected = 0n;
-    if (!c.damm_pool) {
-      const metrics = await this.dbc.state.getPoolFeeMetrics(c.pool);
-      const pending = asBig(metrics.current.partnerQuoteFee);
-      if (pending === 0n) return { amount: 0n, tx: "" };
-      expected = pending;
-      const tx = await this.dbc.partner.claimPartnerTradingFee({
-        feeClaimer: this.key.publicKey,
-        payer: this.key.publicKey,
-        pool: this.pk(c.pool),
-        maxBaseAmount: new BN(0),
-        maxQuoteAmount: new BN(pending.toString()),
-        receiver: this.key.publicKey,
-      });
-      sig = await this.send(tx);
-    } else {
-      // graduated: the treasury owns the permanently locked LP position(s)
-      const pool = this.pk(c.damm_pool);
-      const poolState = await this.damm.fetchPoolState(pool);
-      for (const p of await this.damm.getUserPositionByPool(pool, this.key.publicKey)) {
-        const fee = asBig(getUnClaimLpFee(poolState, p.positionState).feeTokenB);
-        if (fee === 0n) continue;
-        expected += fee;
-        const tx = await this.damm.claimPositionFee2({
-          owner: this.key.publicKey,
-          position: p.position,
-          pool,
-          positionNftAccount: p.positionNftAccount,
-          tokenAMint: poolState.tokenAMint,
-          tokenBMint: poolState.tokenBMint,
-          tokenAVault: poolState.tokenAVault,
-          tokenBVault: poolState.tokenBVault,
-          tokenAProgram: await this.tokenProgram(poolState.tokenAMint.toBase58()),
-          tokenBProgram: await this.tokenProgram(poolState.tokenBMint.toBase58()),
-          receiver: this.key.publicKey,
-          feePayer: this.key.publicKey,
-        });
-        sig = await this.send(tx);
+      if (balance < firstBuy) throw new UserError(`Not enough ${q.symbol} for that first buy.`);
+      if (allowance < firstBuy) {
+        calls.push(this.approval(q.mint, this.at.factory, firstBuy, q.symbol));
+        simulate = false; // it can't run until the approval has landed
       }
-      if (c.quote === NATIVE_MINT) await this.unwrapSol();
     }
-    if (!sig) return { amount: 0n, tx: "" };
-    // SOL: exactly what was claimable (the claim's network fee is the treasury's own cost, not the coin's).
-    // Tokens: what actually arrived, which is less than claimable when a Token-2022 quote takes a transfer fee.
-    // The keeper never runs a claim alongside a refund or buyback, so the balance difference is the claim alone.
-    if (c.quote === NATIVE_MINT) return { amount: expected, tx: sig };
-    const after = await this.treasuryBalance(c.quote);
-    const arrived = after > before ? after - before : 0n;
-    return { amount: arrived < expected ? arrived : expected, tx: sig };
-  }
-
-  async buyAndBurn(c: CoinRow, spend: bigint, slippageBps: number) {
-    const have = await this.treasuryBalance(c.quote);
-    // keep SOL for the treasury's own network fees
-    const usable = c.quote === NATIVE_MINT ? have - 20_000_000n : have;
-    const amount = spend < usable ? spend : usable;
-    if (amount <= 0n) return { spent: 0n, tokens: 0n, tx: "" };
-    const quote = await this.swapQuote(c, "buy", amount, slippageBps);
-    const swapTx = await this.swapTx(c, this.key.publicKey, "buy", amount, big(quote.minOut));
-    const swapSig = await this.send(swapTx);
-    // burn everything the treasury holds of the coin: it never keeps any
-    const program = await this.tokenProgram(c.mint);
-    const ata = this.ata(this.key.publicKey, c.mint, program);
-    const held = await this.conn
-      .getTokenAccountBalance(ata, "confirmed")
-      .then((b) => BigInt(b.value.amount))
-      .catch(() => 0n);
-    let burnSig = swapSig;
-    if (held > 0n) {
-      burnSig = await this.send(
-        new Transaction().add(createBurnCheckedInstruction(ata, this.pk(c.mint), this.key.publicKey, held, c.decimals, [], program), this.memo(`equalize:burn:${c.mint}`)),
-      );
-    }
-    return { spent: amount, tokens: held, tx: burnSig };
-  }
-
-  async payout(c: CoinRow, items: { wallet: string; amount: bigint }[]) {
-    const out: { wallet: string; amount: bigint; tx: string }[] = [];
-    const native = c.quote === NATIVE_MINT;
-    const program = native ? TOKEN_PROGRAM_ID : await this.tokenProgram(c.quote);
-    const decimals = quoteDecimals(c.quote);
-    const source = native ? null : this.ata(this.key.publicKey, c.quote, program);
-    let budget = await this.treasuryBalance(c.quote);
-    if (native) budget -= 20_000_000n;
-    const perTx = native ? 16 : 5;
-    for (let i = 0; i < items.length; i += perTx) {
-      const batch = items.slice(i, i + perTx).filter((it) => it.amount > 0n);
-      const fits = batch.filter((it) => {
-        if (it.amount > budget) return false;
-        budget -= it.amount;
-        return true;
-      });
-      if (!fits.length) break;
-      const tx = new Transaction();
-      for (const it of fits) {
-        if (native) tx.add(SystemProgram.transfer({ fromPubkey: this.key.publicKey, toPubkey: this.pk(it.wallet), lamports: it.amount }));
-        else {
-          const dest = this.ata(it.wallet, c.quote, program);
-          tx.add(
-            createAssociatedTokenAccountIdempotentInstruction(this.key.publicKey, dest, this.pk(it.wallet), this.pk(c.quote), program),
-            createTransferCheckedInstruction(source!, this.pk(c.quote), dest, this.key.publicKey, it.amount, decimals, [], program),
-          );
-        }
-      }
-      tx.add(this.memo(`equalize:refund:${c.mint}`));
+    const value = launchFee + (q.native ? firstBuy : 0n);
+    if (simulate) {
       try {
-        const sig = await this.send(tx);
-        for (const it of fits) out.push({ ...it, tx: sig });
+        await this.pub.simulateContract({ ...factory, functionName: "launch", args: [params], account: wallet, value });
       } catch (e) {
-        log(`refund batch ${c.symbol}: ${(e as Error).message}`);
+        throw new UserError(explain(e));
       }
     }
-    return out;
+    calls.push({ to: this.at.factory, data: encodeFunctionData({ abi: factoryAbi, functionName: "launch", args: [params] }), value: value.toString(), label: `Launch $${req.symbol}` });
+    return { calls, demo: false, mint };
   }
 
-  // ---------------------------------------------------------------- indexing
+  // ---------------------------------------------------------------- indexer
 
-  /** Walks new signatures of every config (launches, curve swaps) and graduated pool (DAMM swaps), oldest first. */
-  private async poll() {
-    const addresses = [
-      ...all<{ address: string }>("SELECT address FROM config").map((r) => r.address),
-      ...all<{ damm_pool: string }>("SELECT damm_pool FROM coin WHERE damm_pool IS NOT NULL").map((r) => r.damm_pool),
-    ];
-    for (const address of addresses) {
-      const cursor = kvGet(`cursor:${address}`);
-      const sigs = await this.conn.getSignaturesForAddress(this.pk(address), { until: cursor, limit: 500 }, "confirmed");
-      for (const s of [...sigs].reverse()) {
-        if (!s.err) {
-          try {
-            await this.ingest(s.signature);
-          } catch (e) {
-            const tries = Number(kvGet(`fail:${s.signature}`) ?? 0) + 1;
-            kvSet(`fail:${s.signature}`, tries);
-            log(`index ${s.signature}: ${(e as Error).message}${tries >= MAX_INGEST_TRIES ? " (skipped)" : ""}`);
-            if (tries < MAX_INGEST_TRIES) break;
-          }
-        }
-        kvSet(`cursor:${address}`, s.signature);
-      }
+  /** Reads everything up to the chain's head, in order. Calls made while one is running share it. */
+  sync(): Promise<void> {
+    return (this.syncing ??= this.syncOnce().finally(() => (this.syncing = null)));
+  }
+
+  private async syncOnce() {
+    const head = await this.pub.getBlockNumber();
+    let from = big(kvGet(CURSOR)) + 1n;
+    while (from <= head) {
+      const to = head < from + SPAN - 1n ? head : from + SPAN - 1n;
+      await this.scan(from, to);
+      kvSet(CURSOR, to);
+      from = to + 1n;
     }
   }
 
-  async ingest(signature: string) {
-    if (one("SELECT 1 FROM kv WHERE k = ?", `seen:${signature}`)) return;
-    const tx = await this.conn.getTransaction(signature, { maxSupportedTransactionVersion: 0, commitment: "confirmed" });
-    if (!tx || tx.meta?.err) return;
-    await this.handle(tx, signature);
-    kvSet(`seen:${signature}`, 1);
-  }
-
-  private async handle(tx: VersionedTransactionResponse, signature: string) {
-    const ts = tx.blockTime ?? Math.floor(Date.now() / 1000);
-    const keys = accountKeys(tx);
-    const trader = keys[0]!;
-    const events = decodeEvents(tx);
-    for (const ev of events) {
-      if (ev.program === "dbc" && ev.name === "EvtInitializePool") {
-        await this.onLaunch(asKey(field(ev.data, "pool")), asKey(field(ev.data, "config")), asKey(field(ev.data, "creator")), asKey(field(ev.data, "base_mint")), ts);
-      } else if (ev.program === "dbc" && ev.name === "EvtCurveComplete") {
-        const c = coinByPool(asKey(field(ev.data, "pool")));
-        if (c) run("UPDATE coin SET graduated = 1, graduated_at = COALESCE(graduated_at, ?) WHERE mint = ?", ts, c.mint);
-      }
+  private async scan(from: bigint, to: bigint) {
+    // 1. new pools whose fees pay the treasury
+    const registered = getAbiItem({ abi: hookAbi, name: "PoolRegistered" });
+    const launches = new Set<Hex>();
+    for (const hook of this.hooks) {
+      const logs = await this.pub.getLogs({ address: hook as Address, event: registered, args: { recipient: this.me }, fromBlock: from, toBlock: to });
+      for (const l of logs) launches.add(l.transactionHash);
     }
-    let i = 0;
-    for (const f of swapsOf(events)) {
-      const c = coinByPool(f.pool);
-      if (!c) continue;
-      const { sqrt, price } = priceFromQ64(f.sqrtQ64, COIN_DECIMALS, quoteDecimals(c.quote));
-      // the referral rebate is the treasury's only when the referral account was the treasury's
-      const ours = keys.includes(this.ata(this.key.publicKey, c.quote, await this.tokenProgram(c.quote)).toBase58());
-      recordTrade({
-        id: `${signature}:${i++}`,
-        coin: c.mint,
-        wallet: trader,
-        isBuy: f.isBuy,
-        quoteAmount: f.quoteAmount,
-        tokenAmount: f.tokenAmount,
-        fee: f.fee,
-        claimable: f.claimable + (ours ? f.referral : 0n),
-        price,
-        sqrtPrice: sqrt,
-        quoteReserve: c.damm_pool ? undefined : f.quoteReserve,
-        ts,
-        tx: signature,
-      });
+    for (const receipt of await this.receipts([...launches])) await this.indexLaunch(receipt);
+
+    // 2. every swap in an Equalize pool, as whole transactions in the order they ran
+    const pools = all<{ pool: string }>("SELECT pool FROM coin").map((r) => r.pool as Hex);
+    const swap = getAbiItem({ abi: poolManagerAbi, name: "Swap" });
+    const seen = new Map<Hex, { block: bigint; index: number }>();
+    for (let i = 0; i < pools.length; i += 100) {
+      const logs = await this.pub.getLogs({ address: this.at.poolManager, event: swap, args: { id: pools.slice(i, i + 100) }, fromBlock: from, toBlock: to });
+      for (const l of logs) if (!seen.has(l.transactionHash)) seen.set(l.transactionHash, { block: l.blockNumber, index: l.transactionIndex });
+    }
+    const ordered = [...seen].sort((a, b) => (a[1].block === b[1].block ? a[1].index - b[1].index : a[1].block < b[1].block ? -1 : 1));
+    for (let i = 0; i < ordered.length; i += 20) {
+      const receipts = await this.receipts(ordered.slice(i, i + 20).map(([hash]) => hash));
+      for (const receipt of receipts) await this.indexTx(receipt);
     }
   }
 
-  private async onLaunch(pool: string, cfgAddress: string, creator: string, mint: string, ts: number) {
-    if (getCoin(mint)) return;
-    const cfg = one<ConfigRow>("SELECT * FROM config WHERE address = ?", cfgAddress);
-    if (!cfg) return; // not one of ours
-    const saved = kvGet(`launch:${mint}`);
-    const meta: Partial<LaunchRequest> & { uri?: string } = saved ? JSON.parse(saved) : await this.readMetadata(mint);
-    const curve = configCurve(cfg);
-    recordLaunch({
-      mint,
-      pool,
-      config: cfgAddress,
-      quote: cfg.quote,
-      name: meta.name ?? "Unknown",
-      symbol: meta.symbol ?? "???",
-      image: meta.image ?? "",
-      description: meta.description ?? "",
-      website: meta.website ?? "",
-      twitter: meta.twitter ?? "",
-      telegram: meta.telegram ?? "",
-      uri: meta.uri ?? "",
-      creator,
-      createdAt: ts,
-      sqrtStart: curve.sqrtStart,
-      sqrtMig: curve.sqrtMig,
-      liquidity: curve.liquidity,
-      threshold: big(cfg.threshold),
-      supply: SUPPLY_RAW,
-    });
-    log(`launch $${meta.symbol} ${mint}`);
+  /** Receipts and their blocks' times, read together. */
+  private async receipts(hashes: Hex[]) {
+    const receipts = await Promise.all(hashes.map((hash) => this.pub.getTransactionReceipt({ hash })));
+    await Promise.all([...new Set(receipts.map((r) => r.blockNumber))].map((b) => this.blockTime(b)));
+    return receipts;
   }
 
-  /** Name, symbol and image from the Metaplex metadata account, for pools created outside the site. */
-  private async readMetadata(mint: string): Promise<Partial<LaunchRequest> & { uri?: string }> {
-    const METAPLEX = new PublicKey("metaqbxxUerdq28cj1RbAWkYQm3ybzjb6a8bt518x1s");
-    const [pda] = PublicKey.findProgramAddressSync([Buffer.from("metadata"), METAPLEX.toBuffer(), this.pk(mint).toBuffer()], METAPLEX);
-    const info = await this.conn.getAccountInfo(pda);
-    if (!info) return {};
-    const d = info.data;
-    let o = 1 + 32 + 32;
-    const str = () => {
-      const len = d.readUInt32LE(o);
-      o += 4;
-      const s = d.subarray(o, o + len).toString("utf8").replace(/\0/g, "").trim();
-      o += len;
-      return s;
-    };
-    const name = str();
-    const symbol = str();
-    const uri = str();
-    let json: { image?: string; description?: string; extensions?: Record<string, string> } = {};
-    try {
-      json = (await (await fetch(uri, { signal: AbortSignal.timeout(5000) })).json()) as typeof json;
-    } catch {
-      // metadata host down; keep what's on-chain
+  private async blockTime(block: bigint) {
+    let t = this.times.get(block);
+    if (t === undefined) {
+      t = Number((await this.pub.getBlock({ blockNumber: block })).timestamp);
+      if (this.times.size > 500) this.times.clear();
+      this.times.set(block, t);
     }
-    return { name, symbol, uri, image: json.image ?? "", description: json.description ?? "", website: json.extensions?.website ?? "", twitter: json.extensions?.twitter ?? "", telegram: json.extensions?.telegram ?? "" };
+    return t;
   }
 
-  /** Finds graduated coins' DAMM v2 pools, and migrates completed curves Meteora's keepers haven't picked up. */
-  private async migrateCompleted() {
-    for (const c of all<CoinRow>("SELECT * FROM coin WHERE graduated = 1 AND damm_pool IS NULL")) {
-      const pool = await this.dbc.state.getPool(c.pool);
-      if (!pool) continue;
-      if (Number(pool.poolState.isMigrated) === 1) {
-        const found = (await this.damm.fetchPoolStatesByTokenAMint(this.pk(c.mint))).find((p) => p.account.tokenBMint.toBase58() === c.quote);
-        if (found) {
-          run("UPDATE coin SET damm_pool = ? WHERE mint = ?", found.publicKey.toBase58(), c.mint);
-          log(`$${c.symbol} graduated to DAMM v2 ${found.publicKey.toBase58()}`);
-        }
+  /** A pair Montra listed after this server last read its list. */
+  private async knownQuote(mint: string) {
+    let q = quoteRow(mint);
+    if (q) return q;
+    await refreshPrices().catch(() => undefined);
+    q = quoteRow(mint);
+    if (q) return q;
+    const asset = { address: mint as Address, abi: tokenAbi } as const;
+    const [symbol, decimals] = await this.pub.multicall({ allowFailure: false, contracts: [{ ...asset, functionName: "symbol" }, { ...asset, functionName: "decimals" }] });
+    run("INSERT OR IGNORE INTO quote (mint, symbol, name, decimals, available, sort) VALUES (?, ?, ?, ?, 0, 1000)", mint, symbol.slice(0, 16), symbol.slice(0, 16), decimals);
+    return quoteRow(mint)!;
+  }
+
+  /** A launch whose pool pays the treasury: a new Equalize coin. Everything about it is in the launch's own events. */
+  private async indexLaunch(receipt: TransactionReceipt) {
+    if (receipt.status !== "success") return;
+    const pools = parseEventLogs({ abi: hookAbi, eventName: "PoolRegistered", logs: receipt.logs }).filter((l) => this.hooks.has(lower(l.address)));
+    const launched = parseEventLogs({ abi: factoryAbi, eventName: "TokenLaunched", logs: receipt.logs }).filter((l) => lower(l.address) === lower(this.at.factory));
+    for (const l of launched) {
+      const pool = pools.find((p) => p.args.poolId === l.args.poolId);
+      const mint = lower(l.args.token);
+      if (!pool || lower(pool.args.recipient) !== this.treasury || getCoin(mint)) continue;
+      const terms = pool.args.registration;
+      // someone can name the treasury on a launch made elsewhere; only a plain 3% pool is an Equalize coin
+      if (terms.totalFeePips !== TAX_BPS * 100 || terms.earlyBuyFeeWindow !== 0 || terms.liquiditySealed) {
+        log(`elysium: ignoring ${mint}, launched outside Equalize's terms (fee ${terms.totalFeePips / 10_000}%)`);
         continue;
       }
-      if (Date.now() / 1000 - (c.graduated_at ?? 0) < 120) continue;
-      try {
-        const res = await this.dbc.migration.migrateToDammV2({
-          payer: this.key.publicKey,
-          virtualPool: this.pk(c.pool),
-          dammConfig: DAMM_V2_MIGRATION_FEE_ADDRESS[MigrationFeeOption.Customizable]!,
-        } as unknown as Parameters<DynamicBondingCurveClient["migration"]["migrateToDammV2"]>[0]);
-        await this.send(res.transaction, [res.firstPositionNftKeypair, res.secondPositionNftKeypair]);
-        log(`migrated $${c.symbol} to DAMM v2`);
-      } catch (e) {
-        log(`migrate $${c.symbol}: ${(e as Error).message}`);
+      const q = await this.knownQuote(lower(l.args.quote));
+      const token = { address: l.args.token, abi: tokenAbi } as const;
+      const [name, symbol, info, uri] = await this.pub.multicall({
+        allowFailure: false,
+        contracts: [{ ...token, functionName: "name" }, { ...token, functionName: "symbol" }, { ...token, functionName: "getTokenInfo" }, { ...token, functionName: "metaURI" }],
+      });
+      const [, logo, description, socials] = info;
+      // the seed: the whole supply as one position from the opening price up, in whole units
+      const tick = l.args.startTick;
+      const opening = 1.0001 ** (l.args.quoteIsCurrency0 ? -tick : tick) * 10 ** (COIN_DECIMALS - q.decimals);
+      const sqrtStart = Math.sqrt(opening);
+      const sqrtGrad = sqrtStart * 1.0001 ** (terms.graduationTicks / 2);
+      const liquidity = toUi(l.args.supply, COIN_DECIMALS) * sqrtStart;
+      const link = (s: string) => (/^https?:\/\//i.test(s.trim()) ? s.trim().slice(0, 200) : "");
+      recordLaunch({
+        mint,
+        pool: l.args.poolId,
+        config: l.args.configId.toString(),
+        quote: q.mint,
+        name: name || symbol || "Unnamed",
+        symbol: (symbol || "?").toUpperCase(),
+        image: mediaUrl(logo),
+        description,
+        website: link(socials.website),
+        twitter: link(socials.twitter),
+        telegram: link(socials.telegram),
+        uri,
+        creator: lower(l.args.creator),
+        createdAt: await this.blockTime(receipt.blockNumber),
+        sqrtStart,
+        sqrtGrad,
+        liquidity,
+        threshold: toRaw(liquidity * (sqrtGrad - sqrtStart), q.decimals),
+        supply: l.args.supply,
+        hook: lower(pool.address),
+        quoteIs0: l.args.quoteIsCurrency0,
+      });
+      // a pool with no line is graduated from birth
+      if (terms.graduationTicks === 0) markGraduated(mint, now());
+      log(`elysium: indexed $${symbol} (${mint}) paired with ${q.symbol}`);
+    }
+  }
+
+  /** Who a swap's coins went to (a buy) or came from (a sale): the coin's own transfers name the wallet where `Swap` names only a router. */
+  private holder(transfers: { args: { from: Address; to: Address } }[], isBuy: boolean): string | null {
+    const pm = lower(this.at.poolManager);
+    let at = pm;
+    for (const t of isBuy ? transfers : [...transfers].reverse()) {
+      if (isBuy && lower(t.args.from) === at) at = lower(t.args.to);
+      else if (!isBuy && lower(t.args.to) === at) at = lower(t.args.from);
+    }
+    return at === pm || this.contracts.has(at) ? null : at;
+  }
+
+  /**
+   * Every swap of an Equalize coin in one transaction. A v4 `Swap` shows the pool's side; the hook's fee is outside
+   * it, in `FeeAccrued`, once per swap. So a buyer paid the Swap's quote amount plus the fee, and a seller received
+   * it less the fee; the coin amounts are exact either way.
+   */
+  private async indexTx(receipt: TransactionReceipt) {
+    if (receipt.status !== "success") return;
+    const hash = receipt.transactionHash;
+    const from = (address: string) => (l: { address: Address }) => lower(l.address) === lower(address);
+    const swaps = parseEventLogs({ abi: poolManagerAbi, eventName: "Swap", logs: receipt.logs }).filter(from(this.at.poolManager));
+    if (!swaps.length) return;
+    const fees = parseEventLogs({ abi: hookAbi, eventName: "FeeAccrued", logs: receipt.logs }).filter((l) => this.hooks.has(lower(l.address)));
+    const routed = parseEventLogs({ abi: routerAbi, eventName: "Swapped", logs: receipt.logs }).filter(from(this.at.router));
+    const launched = parseEventLogs({ abi: factoryAbi, eventName: "TokenLaunched", logs: receipt.logs }).filter(from(this.at.factory));
+    const graduated = parseEventLogs({ abi: hookAbi, eventName: "Graduated", logs: receipt.logs }).filter((l) => this.hooks.has(lower(l.address)));
+    const transfers = parseEventLogs({ abi: tokenAbi, eventName: "Transfer", logs: receipt.logs });
+    const ts = await this.blockTime(receipt.blockNumber);
+    const paired = new Set<number>();
+
+    for (const s of swaps) {
+      const c = coinByPool(s.args.id);
+      if (!c) continue;
+      const qDec = quoteRow(c.quote)?.decimals ?? 18;
+      const quoteDelta = c.quote_is0 ? s.args.amount0 : s.args.amount1;
+      const coinDelta = c.quote_is0 ? s.args.amount1 : s.args.amount0;
+      if (quoteDelta === 0n || coinDelta === 0n) continue;
+      // amounts are signed as the swapper sees them: negative paid into the pool
+      const isBuy = quoteDelta < 0n;
+      const zeroForOne = s.args.amount0 < 0n;
+      const accrued = fees.find((f) => !paired.has(f.logIndex) && f.args.poolId === s.args.id && f.args.zeroForOne === zeroForOne);
+      if (accrued) paired.add(accrued.logIndex);
+      const fee = accrued?.args.fee ?? 0n;
+      const montra = accrued?.args.protocolPart ?? 0n;
+
+      // the trader: the creator on a launch's first buy, the router's caller through Montra's router, else the coin's transfer
+      let wallet: string;
+      const launch = launched.find((l) => l.args.poolId === s.args.id);
+      const viaRouter = routed.find((r) => !paired.has(r.logIndex) && r.args.poolId === s.args.id && r.args.zeroForOne === zeroForOne);
+      if (launch) wallet = lower(launch.args.creator);
+      else if (viaRouter) {
+        paired.add(viaRouter.logIndex);
+        wallet = lower(viaRouter.args.sender);
+      } else wallet = this.holder(transfers.filter(from(c.mint)), isBuy) ?? lower(receipt.from);
+
+      const price = priceFromSqrtX96(s.args.sqrtPriceX96, !!c.quote_is0, qDec);
+      const sqrtPrice = Math.sqrt(price);
+      recordTrade({
+        id: `${hash}:${s.logIndex}`,
+        coin: c.mint,
+        wallet,
+        isBuy,
+        quoteAmount: isBuy ? abs(quoteDelta) + fee : quoteDelta,
+        tokenAmount: abs(coinDelta),
+        fee,
+        claimable: fee > montra ? fee - montra : 0n,
+        price,
+        sqrtPrice,
+        quoteReserve: toRaw(collected({ sqrtPrice, liquidity: c.liquidity, sqrtStart: c.sqrt_start }), qDec),
+        ts,
+        tx: hash,
+      });
+    }
+    for (const g of graduated) {
+      const c = coinByPool(g.args.poolId);
+      if (c) markGraduated(c.mint, ts);
+    }
+  }
+
+  async ingest(hash: string) {
+    const receipt = await this.pub.getTransactionReceipt({ hash: hash as Hex }).catch(() => null);
+    if (!receipt) return;
+    // catch the indexer up to that block, so everything is read in order
+    for (let i = 0; i < 3 && big(kvGet(CURSOR)) < receipt.blockNumber; i++) await this.sync();
+  }
+
+  // ---------------------------------------------------------------- treasury: sending
+
+  /** One treasury transaction at a time, in the order asked for. */
+  private exclusive<T>(fn: () => Promise<T>): Promise<T> {
+    const next = this.queue.then(fn, fn);
+    this.queue = next.catch(() => undefined);
+    return next;
+  }
+
+  private journal(): Pending | null {
+    const raw = kvGet(PENDING);
+    return raw ? (JSON.parse(raw) as Pending) : null;
+  }
+
+  /** The receipt of whichever signed copy ran, if one has. */
+  private async receiptOf(p: Pending): Promise<TransactionReceipt | null> {
+    const found = await Promise.all(p.hashes.map((hash) => this.pub.getTransactionReceipt({ hash }).catch(() => null)));
+    return found.find((r) => r) ?? null;
+  }
+
+  private async landed(p: Pending, ms: number): Promise<TransactionReceipt | null> {
+    const until = Date.now() + ms;
+    while (Date.now() < until) {
+      const receipt = await this.receiptOf(p);
+      if (receipt) return receipt;
+      // handing over for an update: the next server reads the journal and follows it from there
+      if (lease.state === "stopping") return null;
+      await sleep(this.patience.poll);
+    }
+    return null;
+  }
+
+  /** Signs the journal's intent at its nonce and posts it. Throws Busy when the RPC says to wait, Error when it can never run. */
+  private async post(p: Pending, sign: boolean): Promise<void> {
+    if (sign) {
+      // a fee cap of twice the base fee leaves room for the seconds in the inbox; only the base fee is charged
+      const gasPrice = await this.pub.getGasPrice();
+      p.raw = await this.account.signTransaction({ chainId: CHAIN_ID, type: "eip1559", nonce: p.nonce, to: p.to, data: p.data, value: big(p.value), gas: big(p.gas), maxFeePerGas: gasPrice * 2n, maxPriorityFeePerGas: 0n });
+      p.hashes.push(keccak256(p.raw));
+    }
+    p.sentAt = Math.floor(Date.now() / 1000);
+    // written before it is sent: whatever happens next, this server or the one after it knows to look for it
+    kvSet(PENDING, JSON.stringify(p));
+    try {
+      await this.sender.sendRawTransaction({ serializedTransaction: p.raw });
+    } catch (e) {
+      const r = refusal(e);
+      const first = sign && p.hashes.length === 1;
+      // no answer: it may have been taken. It stays in the journal and is looked for before anything else is sent
+      if (!r.answered) throw new Busy(`couldn't confirm the treasury's ${p.kind} was sent (${r.text}); checking before sending anything else`);
+      // already on its way: exactly what a second send of the same bytes should hear
+      if (r.code === "nonce-pending" || r.code === "in-flight" || /already known|already imported/i.test(r.text)) return;
+      // a second send that hears its nonce is used: the first one ran. The journal stays until its receipt is read
+      if (!first && (r.code === "nonce-low" || /nonce too low/i.test(r.text))) return;
+      // the base fee moved past its cap: the same intent, signed again at the same nonce
+      if (r.code === "fee-low" && !sign) return this.post(p, true);
+      // a first post that was refused never left; "not-posted" is the one refusal that may still land
+      if (first && r.code !== "not-posted") kvDel(PENDING);
+      if (r.retryAfter) {
+        this.pausedUntil = Date.now() + r.retryAfter * 1000;
+        throw new Busy(`the treasury's ${p.kind} is waiting on Montra's RPC (${r.text})`);
       }
+      throw new Unsendable(`Montra's RPC won't take it (${r.text})`);
+    }
+  }
+
+  /**
+   * Finds out how the transaction in the journal ended before anything else is sent. A landed one is written to the
+   * ledger here (the ledger takes each transaction once). One still on its way keeps the treasury waiting, and is
+   * posted again every few minutes in case the first post was lost: the same bytes can only ever run once.
+   */
+  private async settle(): Promise<boolean> {
+    const p = this.journal();
+    if (!p) return false;
+    let receipt = await this.receiptOf(p);
+    if (!receipt) {
+      const age = Math.floor(Date.now() / 1000) - p.at;
+      const nonce = await this.pub.getTransactionCount({ address: this.me, blockTag: "latest" });
+      if (nonce > p.nonce) {
+        // its nonce is used, so it ran: the receipt is a moment behind
+        receipt = await this.landed(p, Math.min(10_000, this.patience.land));
+        if (!receipt && age < 1_200) throw new Busy(`waiting for the receipt of the treasury's ${p.kind} ${p.hashes.at(-1)}`);
+        if (!receipt) log(`elysium: nonce ${p.nonce} was used by a transaction this server didn't send; dropping its ${p.kind}. Is the treasury key in use elsewhere?`);
+      } else {
+        if (Math.floor(Date.now() / 1000) - p.sentAt >= this.patience.resend) {
+          try {
+            await this.post(p, false);
+          } catch (e) {
+            if (e instanceof Busy) throw e;
+            // it can no longer run as it was signed (a deadline passed, the balance moved): forget it; the keeper asks again if it still should
+            log(`elysium: dropping the treasury's ${p.kind} after ${age}s: ${(e as Error).message}`);
+            kvDel(PENDING);
+            return true;
+          }
+        }
+        throw new Busy(`waiting for the treasury's ${p.kind} ${p.hashes.at(-1)} to land (${age}s so far)`);
+      }
+    }
+    if (receipt) this.outcome(p, receipt);
+    kvDel(PENDING);
+    return true;
+  }
+
+  /** Writes a landed treasury transaction to the ledger, from its own events. */
+  private outcome(p: Pending, receipt: TransactionReceipt) {
+    if (receipt.status !== "success") return;
+    const c = getCoin(p.coin);
+    if (!c) return;
+    if (p.kind === "claim") {
+      const paid = parseEventLogs({ abi: hookAbi, eventName: "CreatorFeesClaimed", logs: receipt.logs }).find((l) => l.args.poolId === c.pool);
+      if (paid) recordFeeClaim(c.mint, paid.args.amount, now(), receipt.transactionHash);
+    } else if (p.kind === "buy") {
+      const swapped = parseEventLogs({ abi: routerAbi, eventName: "Swapped", logs: receipt.logs }).find((l) => l.args.poolId === c.pool);
+      if (swapped) recordBurn(c.mint, swapped.args.amountIn, swapped.args.amountOut, now(), receipt.transactionHash);
+      // the coins sit in the treasury until the burn lands
+      kvSet(TO_BURN + c.mint, 1);
+    } else if (p.kind === "refund" && p.wallet && p.amount) recordPayout(c.mint, p.wallet, big(p.amount), now(), receipt.transactionHash);
+  }
+
+  private send(meta: Pick<Pending, "kind" | "coin" | "wallet" | "amount">, tx: { to: Address; data?: Hex; value?: bigint; gasCap?: bigint }): Promise<TransactionReceipt> {
+    return this.exclusive(async () => {
+      // an earlier transaction was still in the journal: whatever the keeper is asking for now was worked out before
+      // that one counted (the same refund, say), so this tick ends and the next one plans again from the ledger
+      if (await this.settle()) throw new Busy("an earlier treasury transaction has just been settled; planning again");
+      const wait = this.pausedUntil - Date.now();
+      if (wait > 0) throw new Busy(`Montra's RPC asked the treasury to wait another ${Math.ceil(wait / 1000)}s`);
+      const [nonce, estimate] = await Promise.all([
+        this.pub.getTransactionCount({ address: this.me, blockTag: "latest" }),
+        // running it first means a transaction that would revert is never sent
+        this.pub.estimateGas({ account: this.me, to: tx.to, data: tx.data, value: tx.value }).catch((e) => {
+          const wouldFail = e instanceof BaseError && !!e.walk((x) => x instanceof ExecutionRevertedError || x instanceof ContractFunctionRevertedError || x instanceof InsufficientFundsError);
+          throw wouldFail ? new Unsendable(explain(e)) : new Busy(`can't reach Elysium (${explain(e)})`);
+        }),
+      ]);
+      let gas = (estimate * 13n) / 10n;
+      if (tx.gasCap && gas > tx.gasCap) {
+        if (estimate > tx.gasCap) throw new Unsendable("it needs more gas than a plain transfer may use");
+        gas = tx.gasCap;
+      }
+      const t = Math.floor(Date.now() / 1000);
+      const p: Pending = { ...meta, nonce, at: t, sentAt: t, to: tx.to, data: tx.data, value: (tx.value ?? 0n).toString(), gas: gas.toString(), hashes: [], raw: "0x" };
+      await this.post(p, true);
+      const receipt = await this.landed(p, this.patience.land);
+      if (!receipt) throw new Busy(`the treasury's ${p.kind} ${p.hashes.at(-1)} hasn't landed yet`);
+      this.outcome(p, receipt);
+      kvDel(PENDING);
+      if (receipt.status !== "success") throw new Unsendable(`${receipt.transactionHash} reverted`);
+      return receipt;
+    });
+  }
+
+  /** A move that failed rests for ten minutes, so a coin that can't be claimed or bought isn't retried every few seconds. */
+  private async attempt<T>(id: string, fn: () => Promise<T>): Promise<T> {
+    if (Date.now() < (this.resting.get(id) ?? 0)) throw new Resting();
+    try {
+      return await fn();
+    } catch (e) {
+      if (!(e instanceof Busy)) this.resting.set(id, Date.now() + 600_000);
+      throw e;
+    }
+  }
+
+  private held(token: string) {
+    return this.pub.readContract({ address: token as Address, abi: tokenAbi, functionName: "balanceOf", args: [this.me] });
+  }
+
+  /** What the treasury can spend of a pair: all of an ERC-20, or its HYPE less a little kept for gas. */
+  private async spendable(quote: string) {
+    if (quote !== NATIVE) return this.held(quote);
+    const hype = await this.pub.getBalance({ address: this.me });
+    return hype > GAS_FLOAT ? hype - GAS_FLOAT : 0n;
+  }
+
+  // ---------------------------------------------------------------- treasury: the keeper's moves
+
+  claimFees(c: CoinRow) {
+    return this.attempt(`claim:${c.mint}`, async () => {
+      const claimable = await this.pub.readContract({ address: this.at.lens, abi: lensAbi, functionName: "creatorClaimable", args: [c.hook as Address, c.pool as Hex] });
+      if (claimable === 0n) return { amount: 0n, tx: "" };
+      const receipt = await this.send({ kind: "claim", coin: c.mint }, { to: c.hook as Address, data: encodeFunctionData({ abi: hookAbi, functionName: "claim", args: [c.pool as Hex, this.me] }) });
+      const paid = parseEventLogs({ abi: hookAbi, eventName: "CreatorFeesClaimed", logs: receipt.logs }).find((l) => l.args.poolId === c.pool);
+      return { amount: paid?.args.amount ?? 0n, tx: receipt.transactionHash as string };
+    });
+  }
+
+  /** Burns whatever the treasury holds of a coin. It never keeps what it buys back. */
+  private async burnHeld(mint: string) {
+    const balance = await this.held(mint);
+    if (balance > 0n) await this.send({ kind: "burn", coin: mint }, { to: mint as Address, data: encodeFunctionData({ abi: tokenAbi, functionName: "burn", args: [balance] }) });
+    kvDel(TO_BURN + mint);
+  }
+
+  buyAndBurn(c: CoinRow, spend: bigint, slippageBps: number) {
+    return this.attempt(`buy:${c.mint}`, async () => {
+      // coins from an earlier buyback whose burn didn't land go first
+      await this.burnHeld(c.mint);
+      const have = await this.spendable(c.quote);
+      const amount = spend < have ? spend : have;
+      if (amount <= 0n) return { spent: 0n, tokens: 0n, tx: "" };
+      const native = c.quote === NATIVE;
+      if (!native) {
+        const allowance = await this.pub.readContract({ address: c.quote as Address, abi: tokenAbi, functionName: "allowance", args: [this.me, this.at.router] });
+        if (allowance < amount) await this.send({ kind: "approve", coin: c.mint }, { to: c.quote as Address, data: encodeFunctionData({ abi: tokenAbi, functionName: "approve", args: [this.at.router, maxUint256] }) });
+      }
+      const key = await this.key(c);
+      const zeroForOne = this.direction(c, "buy");
+      const out = (await this.pub.simulateContract({ address: this.at.router, abi: routerAbi, functionName: "quoteExactIn", args: [key, zeroForOne, amount] })).result;
+      if (out <= 0n) return { spent: 0n, tokens: 0n, tx: "" };
+      const receipt = await this.send(
+        { kind: "buy", coin: c.mint },
+        {
+          to: this.at.router,
+          data: encodeFunctionData({
+            abi: routerAbi,
+            functionName: "swapExactIn",
+            args: [{ key, zeroForOne, amountIn: amount, minAmountOut: (out * BigInt(10_000 - slippageBps)) / 10_000n, recipient: this.me, deadline: BigInt(Math.floor(Date.now() / 1000) + 1_800) }],
+          }),
+          value: native ? amount : 0n,
+        },
+      );
+      const swapped = parseEventLogs({ abi: routerAbi, eventName: "Swapped", logs: receipt.logs }).find((l) => l.args.poolId === c.pool);
+      // burn right away; if this one doesn't land, the upkeep job and the next buyback both try again
+      await this.burnHeld(c.mint).catch((e) => log(`burn ${c.symbol}: ${(e as Error).message}; trying again shortly`));
+      return { spent: swapped?.args.amountIn ?? amount, tokens: swapped?.args.amountOut ?? out, tx: receipt.transactionHash as string };
+    });
+  }
+
+  /** Refunds, one transaction each: plain HYPE, or a transfer of the pair's token. */
+  async payout(c: CoinRow, items: { wallet: string; amount: bigint }[]) {
+    const sent: { wallet: string; amount: bigint; tx: string }[] = [];
+    const symbol = quoteRow(c.quote)?.symbol ?? "";
+    for (const it of items) {
+      if (lease.state === "stopping") break;
+      const skip = `chain:norefund:${c.mint}:${it.wallet}`;
+      if (now() - Number(kvGet(skip) ?? 0) < 86_400) continue;
+      try {
+        if ((await this.spendable(c.quote)) < it.amount) {
+          this.note(`short:${c.mint}`, `insure ${c.symbol}: the treasury holds less ${symbol} than this coin's insurance pool should; refunds wait until it is topped up`);
+          break;
+        }
+        const receipt = await this.send(
+          { kind: "refund", coin: c.mint, wallet: it.wallet, amount: it.amount.toString() },
+          c.quote === NATIVE
+            ? // Montra's RPC carries a plain HYPE transfer to any address on at most 100,000 gas
+              { to: it.wallet as Address, value: it.amount, gasCap: 100_000n }
+            : { to: c.quote as Address, data: encodeFunctionData({ abi: tokenAbi, functionName: "transfer", args: [it.wallet as Address, it.amount] }) },
+        );
+        sent.push({ wallet: it.wallet, amount: it.amount, tx: receipt.transactionHash });
+      } catch (e) {
+        if (e instanceof Busy) {
+          if (!sent.length) throw e;
+          break;
+        }
+        if (!(e instanceof Unsendable)) {
+          log(`insure ${c.symbol}: ${(e as Error).message.split("\n")[0]!.slice(0, 160)}`);
+          break;
+        }
+        // this wallet can't take the payment (a contract that refuses it, say): its claim stays queued and is tried again tomorrow
+        kvSet(skip, now());
+        log(`insure ${c.symbol}: refund to ${it.wallet} can't be sent (${e.message.slice(0, 140)}); trying again in a day`);
+      }
+    }
+    return sent;
+  }
+
+  /** Once a minute: follow up on a transaction still in the journal, and burn anything a buyback left behind. */
+  private async upkeep() {
+    if (this.upkeeps++ % 10 === 0) await this.readAddresses().catch(() => undefined);
+    try {
+      await this.exclusive(() => this.settle());
+      for (const { k } of all<{ k: string }>("SELECT k FROM kv WHERE k LIKE ?", `${TO_BURN}%`)) {
+        if (lease.state === "stopping") return;
+        const mint = k.slice(TO_BURN.length);
+        await this.attempt(`burn:${mint}`, () => this.burnHeld(mint));
+      }
+    } catch (e) {
+      if (!(e instanceof Busy) && !(e instanceof Resting)) throw e;
     }
   }
 }
-

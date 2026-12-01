@@ -4,7 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import clsx from "clsx";
 import { Settings2 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
-import { NATIVE_MINT, type CoinDetail } from "@eq/shared";
+import { NATIVE, type CoinDetail } from "@eq/shared";
 import { CoinAvatar } from "@/components/CoinAvatar";
 import { QuoteLogo } from "@/components/QuoteChip";
 import { TxStatus } from "@/components/TxStatus";
@@ -19,7 +19,7 @@ import { BurnIcon, RefundIcon } from "@/components/icons";
 const SLIPPAGE = [50, 100, 300, 500];
 
 function presets(c: CoinDetail): number[] {
-  if (c.quote.mint === NATIVE_MINT) return [0.1, 0.5, 1, 5];
+  if (c.quote.mint === NATIVE) return [0.1, 0.5, 1, 5];
   const u = c.quote.usd || 1;
   return [10, 50, 100, 500].map((d) => {
     const v = d / u;
@@ -31,7 +31,8 @@ function presets(c: CoinDetail): number[] {
 export function TradePanel({ c }: { c: CoinDetail }) {
   const address = useAddress();
   const { open } = useWalletModal();
-  const { data: bal } = useBalances(address);
+  const native = c.quote.mint === NATIVE;
+  const { data: bal } = useBalances(address, native ? [c.mint] : [c.mint, c.quote.mint]);
   const { data: positions } = usePositions(address);
   const pos = positions?.find((p) => p.coin === c.mint);
   const [side, setSide] = useState<"buy" | "sell">("buy");
@@ -49,7 +50,7 @@ export function TradePanel({ c }: { c: CoinDetail }) {
   const inDec = side === "buy" ? c.quote.decimals : c.decimals;
   const outDec = side === "buy" ? c.decimals : c.quote.decimals;
   const raw = exact ?? toRaw(input, inDec);
-  const quoteBal = BigInt(c.quote.mint === NATIVE_MINT ? (bal?.sol ?? "0") : (bal?.tokens[c.quote.mint] ?? "0"));
+  const quoteBal = BigInt(native ? (bal?.native ?? "0") : (bal?.tokens[c.quote.mint] ?? "0"));
   const coinBal = BigInt(bal?.tokens[c.mint] ?? "0");
   const have = side === "buy" ? quoteBal : coinBal;
   const over = !!address && raw > have;
@@ -140,7 +141,7 @@ export function TradePanel({ c }: { c: CoinDetail }) {
         {side === "buy"
           ? presets(c).map((p) => (
               <button key={p} onClick={() => setInput(String(p))} className="h-8 rounded-lg border border-line text-xs text-muted hover:text-fg hover:border-line-strong num">
-                {p} {c.quote.mint === NATIVE_MINT ? "SOL" : ""}
+                {p} {native ? c.quote.symbol : ""}
               </button>
             ))
           : [25, 50, 75, 100].map((p) => (

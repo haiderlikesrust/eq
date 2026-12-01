@@ -25,13 +25,14 @@ async function main() {
   } else {
     const { ChainEngine, loadTreasury } = await import("./chain/engine");
     const chain = new ChainEngine(loadTreasury(config.treasuryKey));
-    await refreshPrices();
+    // the pairs and their prices come from Montra; the snapshot stands in until it answers
+    await refreshPrices().catch((e) => log(`prices: ${(e as Error).message}`));
     await chain.start();
     engine = chain;
   }
 
   const server = serve({ fetch: api(engine).fetch, port: config.port }, () =>
-    log(`${config.demo ? "DEMO" : config.cluster} backend on http://localhost:${config.port} · treasury ${engine.treasury}`),
+    log(`${config.demo ? "DEMO" : "Elysium"} backend on http://localhost:${config.port} · treasury ${engine.treasury}`),
   );
 
   // ---------------------------------------------------------------- background work (leader only)

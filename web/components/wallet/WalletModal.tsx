@@ -1,11 +1,11 @@
 "use client";
 
-import { WalletReadyState, type WalletName } from "@solana/wallet-adapter-base";
-import { useWallet } from "@solana/wallet-adapter-react";
-import { ArrowUpRight, X } from "lucide-react";
+import { ArrowUpRight, Wallet, X } from "lucide-react";
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from "react";
 import { useRuntime } from "@/app/providers";
 import { BurnIcon } from "@/components/icons";
+import { errorMessage } from "@/lib/tx";
+import { DEMO_WALLET, useWallet } from "@/lib/wallet";
 
 const Ctx = createContext<{ open: () => void; close: () => void }>({ open: () => {}, close: () => {} });
 export const useWalletModal = () => useContext(Ctx);
@@ -23,20 +23,18 @@ export function WalletModalProvider({ children }: { children: ReactNode }) {
 }
 
 const INSTALL = [
-  { name: "Phantom", url: "https://phantom.com/download" },
-  { name: "Solflare", url: "https://solflare.com/download" },
-  { name: "Backpack", url: "https://backpack.app/downloads" },
+  { name: "MetaMask", url: "https://metamask.io/download" },
+  { name: "Rabby", url: "https://rabby.io" },
 ];
 
 function WalletModal({ onClose }: { onClose: () => void }) {
-  const { wallets, select, connected, connect, wallet } = useWallet();
+  const { wallets, connect, connecting, address } = useWallet();
   const { demo } = useRuntime();
-  const [pending, setPending] = useState<string | null>(null);
-  const ready = wallets.filter((w) => w.readyState === WalletReadyState.Installed || w.readyState === WalletReadyState.Loadable);
+  const [error, setError] = useState("");
 
   useEffect(() => {
-    if (connected) onClose();
-  }, [connected, onClose]);
+    if (address) onClose();
+  }, [address, onClose]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
@@ -44,12 +42,9 @@ function WalletModal({ onClose }: { onClose: () => void }) {
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
 
-  const choose = (name: string) => {
-    setPending(name);
-    // a newly selected wallet is connected by the provider's autoConnect (its listeners have to be attached first);
-    // the wallet that's already selected but disconnected is connected directly
-    if (wallet?.adapter.name === name) connect().catch(() => setPending(null));
-    else select(name as WalletName);
+  const choose = (id: string) => {
+    setError("");
+    connect(id).catch((e) => setError(errorMessage(e)));
   };
 
   return (
@@ -59,37 +54,41 @@ function WalletModal({ onClose }: { onClose: () => void }) {
         <div className="flex items-center justify-between mb-4">
           <div>
             <div className="text-[15px] font-medium">Connect a wallet</div>
-            <div className="text-xs text-faint mt-0.5">{demo ? "Demo market: the demo wallet comes pre-funded and nothing is sent on-chain." : "Solana wallets"}</div>
+            <div className="text-xs text-faint mt-0.5">{demo ? "Demo market: the demo wallet comes pre-funded and nothing is sent on-chain." : "Any EVM wallet. Equalize runs on Elysium, and gas is paid in HYPE."}</div>
           </div>
           <button onClick={onClose} className="grid place-items-center size-8 rounded-lg text-faint hover:text-fg hover:bg-white/5">
             <X className="size-4" />
           </button>
         </div>
         <div className="space-y-1.5">
-          {ready.map((w) => {
-            const burner = w.adapter.name === "Demo Wallet";
+          {wallets.map((w) => {
+            const demoWallet = w.id === DEMO_WALLET;
             return (
               <button
-                key={w.adapter.name}
-                onClick={() => choose(w.adapter.name)}
+                key={w.id}
+                onClick={() => choose(w.id)}
                 className="w-full flex items-center gap-3 h-12 px-3 rounded-xl border border-line bg-elev-2 hover:border-line-strong hover:bg-elev-3 transition-colors text-left"
               >
-                {burner ? (
+                {demoWallet ? (
                   <span className="grid place-items-center size-7 rounded-lg bg-burn-soft text-burn">
                     <BurnIcon className="size-4" />
                   </span>
-                ) : (
+                ) : w.icon ? (
                   // eslint-disable-next-line @next/next/no-img-element
-                  <img src={w.adapter.icon} alt="" className="size-7 rounded-lg" />
+                  <img src={w.icon} alt="" className="size-7 rounded-lg" />
+                ) : (
+                  <span className="grid place-items-center size-7 rounded-lg bg-white/[0.06] text-muted">
+                    <Wallet className="size-4" />
+                  </span>
                 )}
-                <span className="text-sm font-medium flex-1">{burner ? "Demo wallet" : w.adapter.name}</span>
-                <span className="text-[11px] text-faint">{pending === w.adapter.name ? "Connecting…" : burner ? "Pre-funded" : "Detected"}</span>
+                <span className="text-sm font-medium flex-1">{w.name}</span>
+                <span className="text-[11px] text-faint">{connecting === w.id ? "Connecting…" : demoWallet ? "Pre-funded" : "Detected"}</span>
               </button>
             );
           })}
-          {!ready.length && (
+          {!wallets.length && (
             <div className="well p-4">
-              <div className="text-sm text-muted">No Solana wallet found in this browser.</div>
+              <div className="text-sm text-muted">No wallet found in this browser.</div>
               <div className="mt-3 space-y-1">
                 {INSTALL.map((w) => (
                   <a key={w.name} href={w.url} target="_blank" rel="noreferrer" className="flex items-center justify-between h-9 px-2 rounded-lg text-sm text-muted hover:text-fg hover:bg-white/5">
@@ -101,6 +100,16 @@ function WalletModal({ onClose }: { onClose: () => void }) {
             </div>
           )}
         </div>
+        {error && <div className="mt-3 text-xs text-down">{error}</div>}
+        {!demo && !!wallets.length && (
+          <p className="mt-4 text-[11px] leading-relaxed text-faint">
+            The first time you trade, your wallet is asked to add the Elysium network. Bring HYPE over from HyperEVM with{" "}
+            <a href="https://montramarkets.xyz/docs/elysium" target="_blank" rel="noreferrer" className="text-muted hover:text-fg underline underline-offset-2">
+              Montra&apos;s bridge
+            </a>
+            .
+          </p>
+        )}
       </div>
     </div>
   );
