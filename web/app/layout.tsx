@@ -9,7 +9,7 @@ import { Providers } from "./providers";
 
 export const metadata: Metadata = {
   title: { default: `${brand.name} — profits burned, losses refunded`, template: `%s · ${brand.name}` },
-  description: "A launchpad on Elysium, built on Montra. Every trade pays 3%: half buys back and burns what winners take out, half refunds losers 100%.",
+  description: "A Solana launchpad on Meteora. Every trade pays 3%: half buys back and burns what winners take out, half refunds losers 100%.",
 };
 
 export const viewport: Viewport = { themeColor: "#070709", colorScheme: "dark" };

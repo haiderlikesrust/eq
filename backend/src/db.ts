@@ -15,25 +15,27 @@ db.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_
 db.exec(`
 CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT);
 
--- a pair: the asset, Montra's 3% launch row for it, and the market cap a coin opens at on that row (raw units)
 CREATE TABLE IF NOT EXISTS quote (
-  mint TEXT PRIMARY KEY, symbol TEXT NOT NULL, name TEXT NOT NULL, decimals INTEGER NOT NULL, native INTEGER NOT NULL DEFAULT 0,
+  mint TEXT PRIMARY KEY, symbol TEXT NOT NULL, name TEXT NOT NULL, decimals INTEGER NOT NULL, category TEXT NOT NULL,
   logo TEXT NOT NULL DEFAULT '', usd REAL NOT NULL DEFAULT 0, usd_at INTEGER NOT NULL DEFAULT 0,
-  available INTEGER NOT NULL DEFAULT 1, sort INTEGER NOT NULL DEFAULT 0,
-  config_id INTEGER NOT NULL DEFAULT 0, opening TEXT NOT NULL DEFAULT '0', grad_ticks INTEGER NOT NULL DEFAULT 28200
+  available INTEGER NOT NULL DEFAULT 1, error TEXT, sort INTEGER NOT NULL DEFAULT 0
 );
 
--- mint: the token's address; pool: its Uniswap v4 pool id; sqrt_* and liquidity describe the pool's seed in whole units
+CREATE TABLE IF NOT EXISTS config (
+  address TEXT PRIMARY KEY, quote TEXT NOT NULL, quote_usd REAL NOT NULL, threshold TEXT NOT NULL,
+  start_mcap REAL NOT NULL, grad_mcap REAL NOT NULL, created_at INTEGER NOT NULL, active INTEGER NOT NULL DEFAULT 1
+);
+
 CREATE TABLE IF NOT EXISTS coin (
   mint TEXT PRIMARY KEY, pool TEXT NOT NULL, config TEXT NOT NULL, quote TEXT NOT NULL,
-  hook TEXT NOT NULL DEFAULT '', quote_is0 INTEGER NOT NULL DEFAULT 1,
   name TEXT NOT NULL, symbol TEXT NOT NULL, image TEXT NOT NULL DEFAULT '', description TEXT NOT NULL DEFAULT '',
   website TEXT NOT NULL DEFAULT '', twitter TEXT NOT NULL DEFAULT '', telegram TEXT NOT NULL DEFAULT '', uri TEXT NOT NULL DEFAULT '',
-  creator TEXT NOT NULL, created_at INTEGER NOT NULL, decimals INTEGER NOT NULL DEFAULT 18,
+  creator TEXT NOT NULL, created_at INTEGER NOT NULL, decimals INTEGER NOT NULL DEFAULT 6,
   supply TEXT NOT NULL, burned TEXT NOT NULL DEFAULT '0',
   sqrt_start REAL NOT NULL, sqrt_mig REAL NOT NULL, liquidity REAL NOT NULL, sqrt_price REAL NOT NULL,
   threshold TEXT NOT NULL, quote_reserve TEXT NOT NULL DEFAULT '0',
-  graduated INTEGER NOT NULL DEFAULT 0, graduated_at INTEGER,
+  graduated INTEGER NOT NULL DEFAULT 0, graduated_at INTEGER, damm_pool TEXT,
+  damm_base REAL NOT NULL DEFAULT 0, damm_quote REAL NOT NULL DEFAULT 0,
   price REAL NOT NULL DEFAULT 0,
   volume_usd REAL NOT NULL DEFAULT 0, trades INTEGER NOT NULL DEFAULT 0, last_trade_at INTEGER,
   fees_pending TEXT NOT NULL DEFAULT '0', fees_claimed TEXT NOT NULL DEFAULT '0',
@@ -42,6 +44,7 @@ CREATE TABLE IF NOT EXISTS coin (
   ins_pool TEXT NOT NULL DEFAULT '0', ins_in TEXT NOT NULL DEFAULT '0', ins_paid TEXT NOT NULL DEFAULT '0', ins_count INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS coin_pool ON coin(pool);
+CREATE INDEX IF NOT EXISTS coin_damm ON coin(damm_pool);
 
 CREATE TABLE IF NOT EXISTS trade (
   id TEXT PRIMARY KEY, coin TEXT NOT NULL, wallet TEXT NOT NULL, side TEXT NOT NULL, kind TEXT NOT NULL,
@@ -71,20 +74,17 @@ CREATE TABLE IF NOT EXISTS payout (
 );
 CREATE INDEX IF NOT EXISTS payout_coin ON payout(coin, ts);
 CREATE INDEX IF NOT EXISTS payout_wallet ON payout(wallet, ts);
-CREATE INDEX IF NOT EXISTS payout_tx ON payout(tx);
 
 CREATE TABLE IF NOT EXISTS burn (
   id INTEGER PRIMARY KEY AUTOINCREMENT, coin TEXT NOT NULL, spent TEXT NOT NULL, tokens TEXT NOT NULL,
   pot_before TEXT NOT NULL, ts INTEGER NOT NULL, tx TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS burn_coin ON burn(coin, ts);
-CREATE INDEX IF NOT EXISTS burn_tx ON burn(tx);
 
 CREATE TABLE IF NOT EXISTS fee_claim (
   id INTEGER PRIMARY KEY AUTOINCREMENT, coin TEXT NOT NULL, amount TEXT NOT NULL, to_eq TEXT NOT NULL, to_ins TEXT NOT NULL,
   ts INTEGER NOT NULL, tx TEXT NOT NULL DEFAULT ''
 );
-CREATE INDEX IF NOT EXISTS fee_claim_tx ON fee_claim(tx);
 
 CREATE TABLE IF NOT EXISTS notification (
   id INTEGER PRIMARY KEY AUTOINCREMENT, wallet TEXT NOT NULL, coin TEXT NOT NULL, kind TEXT NOT NULL,
@@ -141,16 +141,12 @@ export const big = (v: unknown): bigint => {
 export const kvGet = (k: string) => one<{ v: string }>("SELECT v FROM kv WHERE k = ?", k)?.v;
 export const kvSet = (k: string, v: string | number | bigint) =>
   run("INSERT INTO kv (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v", k, String(v));
-export const kvDel = (k: string) => run("DELETE FROM kv WHERE k = ?", k);
 
 export type CoinRow = {
   mint: string;
   pool: string;
-  /** Montra's launch row the coin was launched on. */
   config: string;
   quote: string;
-  hook: string;
-  quote_is0: number;
   name: string;
   symbol: string;
   image: string;
@@ -172,6 +168,9 @@ export type CoinRow = {
   quote_reserve: string;
   graduated: number;
   graduated_at: number | null;
+  damm_pool: string | null;
+  damm_base: number;
+  damm_quote: number;
   price: number;
   volume_usd: number;
   trades: number;
@@ -195,15 +194,24 @@ export type QuoteRow = {
   symbol: string;
   name: string;
   decimals: number;
-  native: number;
+  category: string;
   logo: string;
   usd: number;
   usd_at: number;
   available: number;
+  error: string | null;
   sort: number;
-  config_id: number;
-  opening: string;
-  grad_ticks: number;
+};
+
+export type ConfigRow = {
+  address: string;
+  quote: string;
+  quote_usd: number;
+  threshold: string;
+  start_mcap: number;
+  grad_mcap: number;
+  created_at: number;
+  active: number;
 };
 
 export type ClaimRow = { coin: string; wallet: string; loss: string; paid: string; queued_at: number | null; last_paid_at: number | null };

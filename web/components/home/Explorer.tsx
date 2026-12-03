@@ -3,6 +3,7 @@
 import clsx from "clsx";
 import { Check, ChevronDown, Search, SearchX } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { quoteCategories } from "@eq/shared";
 import { CoinCard, CoinCardSkeleton } from "@/components/CoinCard";
 import { QuoteLogo } from "@/components/QuoteChip";
 import { ButtonLink, Empty } from "@/components/ui";
@@ -38,7 +39,7 @@ function PairFilter({ value, onChange }: { value: string; onChange: (v: string) 
       </button>
       {open && (
         <div className="absolute right-0 sm:left-0 sm:right-auto mt-2 w-60 surface p-1.5 z-30 shadow-2xl shadow-black/60 animate-fade-up max-h-80 overflow-y-auto">
-          {[{ mint: "", symbol: "All pairs", logo: "", coins: used.reduce((s, q) => s + q.coins, 0) }, ...used].map((q) => (
+          {[{ mint: "", symbol: "All pairs", logo: "", coins: used.reduce((s, q) => s + q.coins, 0), category: "" }, ...used].map((q) => (
             <button
               key={q.mint || "all"}
               onClick={() => {
@@ -49,6 +50,7 @@ function PairFilter({ value, onChange }: { value: string; onChange: (v: string) 
             >
               {q.mint ? <QuoteLogo logo={q.logo} symbol={q.symbol} size={18} /> : <span className="size-[18px]" />}
               <span className="flex-1 text-left">{q.symbol}</span>
+              {q.category && <span className="text-[10px] text-faint">{quoteCategories[q.category as keyof typeof quoteCategories]}</span>}
               <span className="num text-[11px] text-faint w-6 text-right">{q.coins}</span>
               {value === q.mint ? <Check className="size-3.5 text-fg" /> : <span className="size-3.5" />}
             </button>
@@ -106,7 +108,7 @@ export function Explorer() {
           <Empty
             icon={<SearchX className="size-4" />}
             title={query ? "No coins match that search" : "No coins here yet"}
-            body={sort === "graduated" ? "No coin has graduated yet." : "Be the first: launching takes a minute."}
+            body={sort === "graduated" ? "No coin has reached $30k yet." : "Be the first: launching takes a minute."}
             action={<ButtonLink href="/launch" variant="primary" size="sm">Launch a coin</ButtonLink>}
           />
         </div>

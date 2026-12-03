@@ -1,5 +1,4 @@
 import {
-  COIN_DECIMALS,
   type Amount,
   type Burn,
   type Candle,
@@ -26,7 +25,7 @@ const nowS = () => Math.floor(Date.now() / 1000);
 const amount = (raw: bigint | string, quote: string): Amount => {
   const q = quoteRow(quote);
   const r = typeof raw === "string" ? big(raw) : raw;
-  const ui = toUi(r, q?.decimals ?? 18);
+  const ui = toUi(r, q?.decimals ?? 9);
   return { raw: r.toString(), ui, usd: ui * (q?.usd ?? 0) };
 };
 
@@ -102,12 +101,12 @@ export function coinDetail(c: CoinRow): CoinDetail {
     twitter: c.twitter,
     telegram: c.telegram,
     pool: c.pool,
+    config: c.config,
+    dammPool: c.damm_pool,
     decimals: c.decimals,
     supply: toUi(big(c.supply) - big(c.burned), c.decimals),
     thresholdUi: toUi(big(c.threshold), qDec),
     quoteReserveUi: toUi(big(c.quote_reserve), qDec),
-    openingMcapUsd: c.sqrt_start * c.sqrt_start * toUi(big(c.supply), c.decimals) * s.quote.usd,
-    graduationMcapUsd: c.sqrt_mig * c.sqrt_mig * toUi(big(c.supply), c.decimals) * s.quote.usd,
     feesClaimed: amount(c.fees_claimed, c.quote),
     feesPending: amount(c.fees_pending, c.quote),
     equalizer: {
@@ -152,7 +151,7 @@ type TradeRow = {
 export function tradeView(t: TradeRow, withCoin = false): Trade {
   const c = withCoin ? getCoin(t.coin) : undefined;
   const q = quoteRow(c?.quote ?? one<{ quote: string }>("SELECT quote FROM coin WHERE mint = ?", t.coin)?.quote ?? "");
-  const dec = q?.decimals ?? 18;
+  const dec = q?.decimals ?? 9;
   return {
     id: t.id,
     coin: t.coin,
@@ -160,7 +159,7 @@ export function tradeView(t: TradeRow, withCoin = false): Trade {
     side: t.side,
     kind: t.kind,
     quoteUi: toUi(big(t.quote_amount), dec),
-    tokenUi: toUi(big(t.token_amount), COIN_DECIMALS),
+    tokenUi: toUi(big(t.token_amount), 6),
     usd: t.usd,
     priceUsd: t.price_usd,
     pnlUi: t.pnl === null ? null : toUi(big(t.pnl), dec),

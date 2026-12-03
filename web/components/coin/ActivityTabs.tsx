@@ -1,8 +1,9 @@
 "use client";
 
 import clsx from "clsx";
+import { ArrowUpRight } from "lucide-react";
 import { useState } from "react";
-import type { CoinDetail } from "@eq/shared";
+import { explorer, type CoinDetail } from "@eq/shared";
 import { useRuntime } from "@/app/providers";
 import { Badge, Empty } from "@/components/ui";
 import { useBurns, useCoinClaims, useHolders, usePayouts, useTrades } from "@/lib/api";
@@ -21,13 +22,20 @@ function Td({ children, right, className }: { children: React.ReactNode; right?:
 
 export function ActivityTabs({ c }: { c: CoinDetail }) {
   const [tab, setTab] = useState<Tab>("trades");
-  const { treasury } = useRuntime();
+  const { cluster, demo, treasury } = useRuntime();
   const me = useAddress();
   const trades = useTrades(c.mint);
   const holders = useHolders(c.mint);
   const burns = useBurns(c.mint);
   const payouts = usePayouts(c.mint);
   const queue = useCoinClaims(c.mint);
+  const ex = explorer(cluster);
+  const txLink = (sig: string) =>
+    demo ? null : (
+      <a href={ex.tx(sig)} target="_blank" rel="noreferrer" className="text-faint hover:text-fg">
+        <ArrowUpRight className="size-3.5" />
+      </a>
+    );
   const who = (w: string) => (
     <span className={clsx("font-mono text-xs", w === me ? "text-fg" : "text-muted")}>
       {w === treasury ? "Treasury" : w === c.creator ? `${short(w)} · dev` : short(w)}
@@ -71,6 +79,7 @@ export function ActivityTabs({ c }: { c: CoinDetail }) {
                   <Th right>{c.symbol}</Th>
                   <Th right>USD</Th>
                   <Th right>Realized</Th>
+                  <Th right> </Th>
                 </tr>
               </thead>
               <tbody>
@@ -101,6 +110,7 @@ export function ActivityTabs({ c }: { c: CoinDetail }) {
                         </span>
                       )}
                     </Td>
+                    <Td right>{txLink(t.tx)}</Td>
                   </tr>
                 ))}
               </tbody>
@@ -151,6 +161,7 @@ export function ActivityTabs({ c }: { c: CoinDetail }) {
                   <Th right>Spent</Th>
                   <Th right>Burned</Th>
                   <Th right>Pot before</Th>
+                  <Th right> </Th>
                 </tr>
               </thead>
               <tbody>
@@ -164,6 +175,7 @@ export function ActivityTabs({ c }: { c: CoinDetail }) {
                       <span className="inline-flex items-center gap-1"><BurnIcon className="size-3" /> {amount(b.tokens)} {c.symbol}</span>
                     </Td>
                     <Td right className="num text-muted">{usd(b.potBeforeUsd)}</Td>
+                    <Td right>{txLink(b.tx)}</Td>
                   </tr>
                 ))}
               </tbody>
@@ -181,6 +193,7 @@ export function ActivityTabs({ c }: { c: CoinDetail }) {
                   <Th>Wallet</Th>
                   <Th right>Refunded</Th>
                   <Th right>Still queued</Th>
+                  <Th right> </Th>
                 </tr>
               </thead>
               <tbody>
@@ -192,6 +205,7 @@ export function ActivityTabs({ c }: { c: CoinDetail }) {
                       {amount(p.amountUi)} {c.quote.symbol} <span className="text-faint">· {usd(p.amountUsd)}</span>
                     </Td>
                     <Td right className="num">{p.full ? <Badge tone="up">Paid in full</Badge> : <span className="text-gold">{amount(p.remainingUi)} {c.quote.symbol}</span>}</Td>
+                    <Td right>{txLink(p.tx)}</Td>
                   </tr>
                 ))}
               </tbody>

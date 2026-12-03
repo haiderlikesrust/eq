@@ -2,37 +2,38 @@
  * The protocol's rules, in one place. The backend (indexer, keeper) and the UI (estimates, explainers) both read
  * from here, so what the site says is what the keeper does.
  *
- * Every coin is a Montra token on Elysium: an ownerless ERC-20 in its own Uniswap v4 pool, with its whole supply
- * locked in that pool from the first block. The pool charges a flat 3% on the quote side of every buy and sell.
- * Montra keeps 0.4% of the trade; the rest is the pool's creator share, which every Equalize coin points at ONE
- * treasury wallet at launch. The treasury claims it and splits it per coin:
+ * Every coin is a Meteora Dynamic Bonding Curve pool that charges a flat 3% on the quote side of every buy and
+ * sell (and keeps charging 3% on its DAMM v2 pool after it graduates). Meteora keeps its protocol share; the rest
+ * is claimed by ONE treasury wallet, the fee claimer of every pool, and split per coin:
  *
  *   50%  Equalizer  -> buys the coin back and burns it while the coin's profit pot is above zero
  *   50%  Insurance  -> refunds traders' realized losses on the coin, 100%
  *
- * Everything is accounted in the coin's own quote asset (HYPE, a stock token...), so no conversions are needed.
+ * Everything is accounted in the coin's own quote token (SOL, USDC, an xStock...), so no conversions are needed.
  */
 
-// ---------------------------------------------------------------- the coin and its pool
+// ---------------------------------------------------------------- curve
 
-/** Supply of every coin, 18 decimals. It only ever falls, as the Equalizer burns. */
+/** USD market cap every coin starts at, and where its curve completes and migrates to DAMM v2. */
+export const START_MCAP_USD = 2_500;
+export const GRADUATION_MCAP_USD = 30_000;
+/** Fixed supply of every coin, 6 decimals. */
 export const SUPPLY = 1_000_000_000;
-export const COIN_DECIMALS = 18;
-/**
- * Montra fixes where a pool opens (per pair) and where it graduates: 28,200 ticks above the opening price, 16.77x.
- * There is no bonding curve and nothing migrates: graduation is a line in the pool the coin has always traded in.
- */
-export const GRADUATION_TICKS = 28_200;
-export const graduationMultiple = (ticks = GRADUATION_TICKS) => 1.0001 ** ticks;
+export const COIN_DECIMALS = 6;
+/** A quote's DBC config is rebuilt when its USD price drifts this far from the price the config was priced at. */
+export const CONFIG_DRIFT_BPS = 1_500;
 
 // ---------------------------------------------------------------- fees
 
 /** 3% on every buy and sell, quote side. */
 export const TAX_BPS = 300;
-/** Montra's own share: 0.4% of every trade, on every tier. */
-export const MONTRA_FEE_BPS = 40;
-/** What reaches the treasury: 2.6% of every trade. */
-export const TREASURY_FEE_BPS = TAX_BPS - MONTRA_FEE_BPS;
+/** Meteora's protocol share of every trading fee, on DBC and on DAMM v2. */
+export const METEORA_PROTOCOL_SHARE_BPS = 2_000;
+/** Share of Meteora's protocol fee rebated to the referral account; swaps built by the site name the treasury. */
+export const METEORA_REFERRAL_SHARE_BPS = 2_000;
+/** Share of the 3% that reaches the treasury: 80%, or 84% when the swap carried the treasury's referral account. */
+export const treasuryShareBps = (withReferral = false) =>
+  10_000 - METEORA_PROTOCOL_SHARE_BPS + (withReferral ? (METEORA_PROTOCOL_SHARE_BPS * METEORA_REFERRAL_SHARE_BPS) / 10_000 : 0);
 
 export type BucketKey = "equalizer" | "insurance";
 
@@ -57,7 +58,7 @@ export function splitFees(amount: bigint): Record<BucketKey, bigint> {
   return { equalizer, insurance: amount - equalizer };
 }
 
-/** The keeper claims a coin's fees once at least this much (USD) has accrued, so it isn't sending a transaction per trade. */
+/** The keeper claims a coin's fees once at least this much (USD) has accrued, to keep transaction costs sane. */
 export const CLAIM_MIN_USD = 1;
 
 // ---------------------------------------------------------------- equalizer (profit pot -> buyback & burn)
@@ -68,7 +69,7 @@ export const equalizerPolicy = {
   /** A single buyback spends at most this much (USD), so it keeps buying in steady chunks instead of one spike. */
   maxChunkUsd: 250,
   /** Buybacks smaller than this wait for more fees. */
-  minChunkUsd: 1,
+  minChunkUsd: 0.1,
   /** Slippage tolerated on buybacks. */
   slippageBps: 500,
   /**
@@ -99,7 +100,7 @@ export const insurancePolicy = {
   partialShareBps: 5_000,
   /** ...and the rest stays queued; a queued claim gets at most one partial payment per this many seconds. */
   partialCooldownSeconds: 300,
-  /** Refunds are pushed once at least this much (USD) can be paid, so dust isn't sent one transaction at a time. */
+  /** Refunds are pushed once at least this much (USD) can be paid, so dust doesn't burn gas. */
   minPayoutUsd: 1,
   /** Optional anti-farming knobs. Off by default: every realized loss counts. */
   minHoldSeconds: 0,

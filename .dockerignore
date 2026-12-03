@@ -15,4 +15,3 @@ web/static-build
 docs
 Dockerfile
 .dockerignore
-promo

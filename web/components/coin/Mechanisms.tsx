@@ -2,24 +2,20 @@
 
 import { GraduationCap } from "lucide-react";
 import { equalizerPolicy, insurancePolicy, type CoinDetail } from "@eq/shared";
-import { useRuntime } from "@/app/providers";
 import { Badge, CardHeader, IconTile, Progress } from "@/components/ui";
 import { useBurns, useClaims } from "@/lib/api";
 import { ago, amount, pctPlain, usd } from "@/lib/format";
 import { useAddress } from "@/lib/wallet";
 import { BurnIcon, RefundIcon } from "@/components/icons";
 
-/** How far the coin is from its opening price to graduation. On Montra that is a line in the pool, not a migration. */
 export function BondingCard({ c }: { c: CoinDetail }) {
-  const { graduationMultiple } = useRuntime();
-  const times = `${graduationMultiple.toFixed(1)}×`;
   if (c.graduated)
     return (
       <div className="surface p-4 sm:p-5">
-        <CardHeader icon={<IconTile><GraduationCap className="size-4 text-gold" /></IconTile>} title="Graduated" sub={`Passed ${times} its opening price · still 3% per trade`} />
+        <CardHeader icon={<IconTile><GraduationCap className="size-4 text-gold" /></IconTile>} title="Graduated" sub="Trading on Meteora DAMM v2 · still 3% per trade" />
         <p className="mt-3 text-xs text-faint leading-relaxed">
-          Nothing moved when it graduated: the coin trades in the same Montra pool it launched in, with its supply locked there for good. Fees keep
-          feeding the Equalizer and Insurance.
+          The curve completed at {usd(30_000)} and its liquidity moved to a DAMM v2 pool, permanently locked to the treasury. Fees keep feeding the
+          Equalizer and Insurance.
         </p>
       </div>
     );
@@ -27,7 +23,7 @@ export function BondingCard({ c }: { c: CoinDetail }) {
   return (
     <div className="surface p-4 sm:p-5">
       <div className="flex items-center justify-between">
-        <span className="text-[13px] text-muted">Graduation</span>
+        <span className="text-[13px] text-muted">Bonding curve</span>
         <span className="num text-[13px] font-medium">{pctPlain(c.progress)}</span>
       </div>
       <Progress value={c.progress} tone="fg" className="mt-2.5" height={6} />
@@ -37,10 +33,7 @@ export function BondingCard({ c }: { c: CoinDetail }) {
         </span>
         <span>{amount(left)} {c.quote.symbol} to graduate</span>
       </div>
-      <p className="mt-3 text-xs text-faint leading-relaxed">
-        Graduates at {times} its opening price, about {usd(c.graduationMcapUsd)} of market cap. Nothing migrates: the supply stays locked in this
-        pool and the 3% fee stays.
-      </p>
+      <p className="mt-3 text-xs text-faint leading-relaxed">Graduates to Meteora DAMM v2 at a $30K market cap. LP is locked forever; the 3% fee stays.</p>
     </div>
   );
 }

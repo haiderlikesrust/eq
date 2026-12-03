@@ -1,4 +1,4 @@
-import { COIN_DECIMALS, NATIVE } from "@eq/shared";
+import { COIN_DECIMALS, NATIVE_MINT } from "@eq/shared";
 import { log } from "../config";
 import { all, big, kvGet, kvSet, one, type CoinRow } from "../db";
 import { toRaw } from "../curve";
@@ -112,10 +112,14 @@ export class MarketSim {
     return p;
   }
 
-  private launch(l: { name: string; symbol: string; description: string; quote: string; hype: number; rug: boolean }, ts: number) {
+  private async launch(l: { name: string; symbol: string; description: string; quote: string; hype: number; rug: boolean }, ts: number) {
+    const cfg = await this.engine.ensureConfig(l.quote);
     const mint = randomAddress();
     const creator = pick(this.bots);
-    this.engine.createCoin({ wallet: creator, name: l.name, symbol: l.symbol, description: l.description, image: "", quote: l.quote, initialBuy: "0", uri: "", mint }, ts);
+    this.engine.createCoin(
+      { wallet: creator, name: l.name, symbol: l.symbol, description: l.description, image: "", quote: l.quote, initialBuy: "0", uri: "", mint, pool: randomAddress(), config: cfg.address },
+      ts,
+    );
     const p: Profile = {
       hype: l.hype,
       rugAt: l.rug ? ts + Math.floor(rnd(1.5, 4) * 3600) : null,
@@ -127,7 +131,7 @@ export class MarketSim {
     const q = quoteRow(l.quote)!;
     const usd = rnd(20, 120);
     try {
-      this.engine.applySwap(getCoin(mint)!, creator, "buy", toRaw(usd / q.usd, q.decimals), 10_000, ts);
+      this.engine.applySwap(getCoin(mint)!, creator, "buy", toRaw(usd / q.usd, q.decimals), 10_000, true, ts);
     } catch {
       // creator out of balance
     }
@@ -153,7 +157,7 @@ export class MarketSim {
       if (p.rugAt !== null && ts >= p.rugAt && !kvGet(`demo:rugged:${mint}`)) {
         kvSet(`demo:rugged:${mint}`, ts);
         const held = this.held(c.creator, mint);
-        if (held > 0n) this.engine.applySwap(c, c.creator, "sell", held, 10_000, ts);
+        if (held > 0n) this.engine.applySwap(c, c.creator, "sell", held, 10_000, false, ts);
         return;
       }
       if (Math.random() < buyP) {
@@ -161,7 +165,7 @@ export class MarketSim {
         const raw = toRaw(sizeUsd(p.hype) / q.usd, q.decimals);
         const have = big(one<{ amount: string }>("SELECT amount FROM balance WHERE wallet = ? AND mint = ?", wallet, c.quote)?.amount);
         if (have < raw) this.topUp(wallet, c.quote, raw * 4n);
-        this.engine.applySwap(c, wallet, "buy", raw, 10_000, ts);
+        this.engine.applySwap(c, wallet, "buy", raw, 10_000, Math.random() < 0.7, ts);
       } else {
         const holders = all<{ wallet: string; amount: string }>(
           "SELECT wallet, amount FROM balance WHERE mint = ? AND amount != '0' AND wallet != ?",
@@ -172,10 +176,10 @@ export class MarketSim {
         const h = pick(holders);
         const share = Math.random() < 0.45 ? 1 : rnd(0.2, 0.8);
         const amount = (big(h.amount) * BigInt(Math.floor(share * 1000))) / 1000n;
-        if (amount > 10n ** BigInt(COIN_DECIMALS)) this.engine.applySwap(c, h.wallet, "sell", amount, 10_000, ts);
+        if (amount > 10n ** BigInt(COIN_DECIMALS)) this.engine.applySwap(c, h.wallet, "sell", amount, 10_000, Math.random() < 0.7, ts);
       }
     } catch {
-      // a bot ran out of balance; skip
+      // a bot ran out of balance or hit a completed curve; skip
     }
   }
 
@@ -215,7 +219,7 @@ export class MarketSim {
           const [name, symbol] = pick(FRESH);
           const quotes = demoQuotes();
           if (one("SELECT 1 FROM coin WHERE symbol = ?", symbol)) return;
-          await this.launch({ name, symbol, description: "Fresh out of the gate.", quote: pick([...quotes, NATIVE, NATIVE]), hype: rnd(0.2, 0.9), rug: Math.random() < 0.15 }, Math.floor(Date.now() / 1000));
+          await this.launch({ name, symbol, description: "Fresh off the curve.", quote: pick([...quotes, NATIVE_MINT, NATIVE_MINT]), hype: rnd(0.2, 0.9), rug: Math.random() < 0.15 }, Math.floor(Date.now() / 1000));
           log(`demo: launched $${symbol}`);
         },
       },

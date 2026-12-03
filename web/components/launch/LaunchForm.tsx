@@ -4,7 +4,7 @@ import clsx from "clsx";
 import { ChevronDown, GraduationCap, ImagePlus, Rocket, X } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { NATIVE, type Quote } from "@eq/shared";
+import { NATIVE_MINT, type Quote } from "@eq/shared";
 import { useRuntime } from "@/app/providers";
 import { CoinAvatar } from "@/components/CoinAvatar";
 import { QuoteChip } from "@/components/QuoteChip";
@@ -12,7 +12,7 @@ import { TxStatus } from "@/components/TxStatus";
 import { Button, Field, Input, Progress } from "@/components/ui";
 import { useWalletModal } from "@/components/wallet/WalletModal";
 import { client, useBalances, useQuotes } from "@/lib/api";
-import { amount, fromRaw, toRaw, usd } from "@/lib/format";
+import { amount, compact, fromRaw, toRaw, usd } from "@/lib/format";
 import { useTx } from "@/lib/tx";
 import { useAddress } from "@/lib/wallet";
 import { QuotePicker } from "./QuotePicker";
@@ -22,8 +22,9 @@ export function LaunchForm() {
   const router = useRouter();
   const address = useAddress();
   const { open } = useWalletModal();
-  const { demo, graduationMultiple } = useRuntime();
+  const { startMcapUsd, graduationMcapUsd, demo } = useRuntime();
   const { data: quotes } = useQuotes();
+  const { data: bal } = useBalances(address);
   const { run, state, busy } = useTx();
 
   const [name, setName] = useState("");
@@ -31,8 +32,7 @@ export function LaunchForm() {
   const [description, setDescription] = useState("");
   const [links, setLinks] = useState({ website: "", twitter: "", telegram: "" });
   const [showLinks, setShowLinks] = useState(false);
-  const [quote, setQuote] = useState<string>(NATIVE);
-  const { data: bal } = useBalances(address, quote === NATIVE ? [] : [quote]);
+  const [quote, setQuote] = useState<string>(NATIVE_MINT);
   const [firstBuy, setFirstBuy] = useState("");
   const [file, setFile] = useState<File | null>(null);
   const [preview, setPreview] = useState<string | null>(null);
@@ -40,9 +40,9 @@ export function LaunchForm() {
   const fileRef = useRef<HTMLInputElement>(null);
 
   const q: Quote | undefined = quotes?.find((x) => x.mint === quote);
-  const qDec = q?.decimals ?? 18;
+  const qDec = q?.decimals ?? 9;
   const buyRaw = toRaw(firstBuy, qDec);
-  const qBal = BigInt(quote === NATIVE ? (bal?.native ?? "0") : (bal?.tokens[quote] ?? "0"));
+  const qBal = BigInt(quote === NATIVE_MINT ? (bal?.sol ?? "0") : (bal?.tokens[quote] ?? "0"));
   const seed = useMemo(() => `${symbol}${name}` || "equalize", [symbol, name]);
 
   useEffect(() => {
@@ -75,6 +75,10 @@ export function LaunchForm() {
       } catch (e) {
         return setError((e as Error).message);
       }
+    }
+    if (q?.category === "custom") {
+      const setup = await run(`Setting up the ${q.symbol} pair`, () => client.pairSetup(address, quote));
+      if (!setup) return;
     }
     const res = await run(`Launched $${symbol}`, () =>
       client.launch({ wallet: address, name: name.trim(), symbol, description: description.trim(), image, ...links, quote, initialBuy: buyRaw.toString() }),
@@ -161,7 +165,7 @@ export function LaunchForm() {
         </div>
 
         <div className="surface p-5 sm:p-6 space-y-5">
-          <Field label="Pair" hint="HYPE or a listed asset">
+          <Field label="Pair" hint="Any quote asset">
             <QuotePicker value={quote} onChange={(x) => { setQuote(x.mint); setFirstBuy(""); }} />
           </Field>
           <Field label="First buy (optional)" hint={address && q ? `Balance ${amount(fromRaw(qBal, qDec))} ${q.symbol}` : undefined}>
@@ -180,8 +184,8 @@ export function LaunchForm() {
             <div className="flex gap-3">
               <div className="grid place-items-center size-8 rounded-lg bg-white/[0.05] text-gold shrink-0"><GraduationCap className="size-4" /></div>
               <div>
-                <div className="text-[13px] font-medium num">{q ? `${usd(q.openingUsd)} → ${usd(q.graduationUsd)}` : "Opens → graduates"}</div>
-                <div className="text-xs text-faint mt-0.5 leading-relaxed">One Montra pool for life: the whole supply is locked in it from the first block.</div>
+                <div className="text-[13px] font-medium num">${compact(startMcapUsd)} → ${compact(graduationMcapUsd)}</div>
+                <div className="text-xs text-faint mt-0.5 leading-relaxed">Meteora bonding curve, then a DAMM v2 pool with LP locked forever.</div>
               </div>
             </div>
             <div className="flex gap-3">
@@ -201,7 +205,7 @@ export function LaunchForm() {
           </div>
           <div className="mt-5 pt-5 border-t border-line flex flex-col sm:flex-row sm:items-center gap-3 justify-between">
             <div className="text-xs text-faint leading-relaxed max-w-sm">
-              3% per trade, 0% to you as the creator. {demo ? "Demo market: nothing is sent on-chain." : "You pay Elysium's gas, in HYPE."}
+              3% per trade, 0% to you as the creator. {demo ? "Demo market: nothing is sent on-chain." : "You pay the network fee and pool rent (≈0.02 SOL)."}
             </div>
             <Button variant="primary" size="lg" onClick={submit} disabled={busy || (!!address && (!valid || over))} className="sm:min-w-44">
               <Rocket className="size-4" /> {!address ? "Connect to launch" : busy ? "Launching…" : `Launch $${symbol || "COIN"}`}
@@ -222,16 +226,14 @@ export function LaunchForm() {
           <div className="p-5">
             <div className="flex items-center gap-2 min-w-0">
               <div className="text-lg font-semibold tracking-tight truncate">{name || "Your coin"}</div>
-              <QuoteChip logo={q?.logo} symbol={q?.symbol ?? "HYPE"} />
+              <QuoteChip logo={q?.logo} symbol={q?.symbol ?? "SOL"} />
             </div>
             <div className="text-xs text-faint mt-0.5">${symbol || "TICKER"}</div>
             {description && <p className="text-[13px] text-muted mt-3 leading-relaxed line-clamp-3">{description}</p>}
             <div className="mt-5">
               <div className="flex justify-between text-xs text-faint num">
-                <span>Opens at {q ? usd(q.openingUsd) : "…"}</span>
-                <span>
-                  Graduates at {q ? usd(q.graduationUsd) : "…"} · {graduationMultiple.toFixed(1)}×
-                </span>
+                <span>Starts at ${compact(startMcapUsd)}</span>
+                <span>Graduates at ${compact(graduationMcapUsd)}</span>
               </div>
               <Progress value={0.02} tone="eq" height={5} className="mt-2" />
             </div>

@@ -1,6 +1,6 @@
 import { serve } from "@hono/node-server";
 import { api } from "./api";
-import { config, log, scrub } from "./config";
+import { config, log } from "./config";
 import { db } from "./db";
 import type { Engine, Job } from "./engine";
 import { keeperJobs } from "./keeper";
@@ -25,14 +25,13 @@ async function main() {
   } else {
     const { ChainEngine, loadTreasury } = await import("./chain/engine");
     const chain = new ChainEngine(loadTreasury(config.treasuryKey));
-    // the pairs and their prices come from Montra; the snapshot stands in until it answers
-    await refreshPrices().catch((e) => log(`prices: ${(e as Error).message}`));
+    await refreshPrices();
     await chain.start();
     engine = chain;
   }
 
   const server = serve({ fetch: api(engine).fetch, port: config.port }, () =>
-    log(`${config.demo ? "DEMO" : "Elysium"} backend on http://localhost:${config.port} · treasury ${engine.treasury}`),
+    log(`${config.demo ? "DEMO" : config.cluster} backend on http://localhost:${config.port} · treasury ${engine.treasury}`),
   );
 
   // ---------------------------------------------------------------- background work (leader only)
@@ -110,6 +109,6 @@ async function main() {
 }
 
 main().catch((e) => {
-  console.error(e instanceof Error ? scrub(e.stack ?? e.message) : e);
+  console.error(e);
   process.exit(1);
 });

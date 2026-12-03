@@ -1,18 +1,19 @@
+import type { Cluster } from "./solana";
+import type { QuoteCategory } from "./quotes";
+
 /**
  * REST API shapes shared by the backend and the web app. Raw on-chain amounts travel as decimal strings (they can
- * exceed 2^53); display values come alongside as numbers in whole units and USD. Addresses are lowercase; `mint` is
- * a coin's (or a quote asset's) token address.
+ * exceed 2^53); display values come alongside as numbers in whole units and USD.
  */
 
 export type RuntimeConfig = {
+  cluster: Cluster;
   demo: boolean;
-  chainId: number;
-  /** Elysium's RPC, for the browser to follow a transaction with. */
   rpc: string;
   treasury: string;
+  startMcapUsd: number;
+  graduationMcapUsd: number;
   taxBps: number;
-  /** How far above its opening price a coin graduates (16.77x). */
-  graduationMultiple: number;
 };
 
 export type Quote = {
@@ -20,14 +21,11 @@ export type Quote = {
   symbol: string;
   name: string;
   decimals: number;
-  native: boolean;
+  category: QuoteCategory;
   logo: string;
   usd: number;
   available: boolean;
   coins: number;
-  /** The market cap a coin paired with this opens at, and graduates at, at the pair's price now. */
-  openingUsd: number;
-  graduationUsd: number;
 };
 
 export type QuoteRef = Pick<Quote, "mint" | "symbol" | "logo" | "decimals" | "usd">;
@@ -80,7 +78,7 @@ export type CoinSummary = {
   volumeUsd: number;
   trades: number;
   holders: number;
-  /** 0..1, how far the coin is from its opening price to graduation. */
+  /** 0..1, how far along the bonding curve the coin is. */
   progress: number;
   graduated: boolean;
   potUsd: number;
@@ -97,15 +95,13 @@ export type CoinDetail = CoinSummary & {
   website: string;
   twitter: string;
   telegram: string;
-  /** The coin's Uniswap v4 pool id on Montra. */
   pool: string;
+  config: string;
+  dammPool: string | null;
   decimals: number;
   supply: number;
-  /** What the pool has taken in since the opening, and what it holds at graduation, whole quote units. */
   thresholdUi: number;
   quoteReserveUi: number;
-  openingMcapUsd: number;
-  graduationMcapUsd: number;
   feesClaimed: Amount;
   feesPending: Amount;
   equalizer: EqualizerState;
@@ -194,8 +190,7 @@ export type PositionView = {
 
 export type Notification = { id: number; coin: string; kind: "refund_full" | "refund_partial" | "claim_queued" | "burn" | "launch"; title: string; body: string; ts: number; read: boolean; symbol?: string; image?: string };
 
-/** A wallet's HYPE and the tokens asked for, raw. */
-export type Balances = { native: string; tokens: Record<string, string> };
+export type Balances = { sol: string; tokens: Record<string, string> };
 
 export type Stats = {
   treasury: string;
@@ -225,14 +220,8 @@ export type ActivityItem =
 
 export type SwapSide = "buy" | "sell";
 
-/** One transaction for the user's wallet to send. `value` is raw HYPE, as a decimal string. */
-export type Call = { to: string; data: string; value: string; label: string };
-
-/**
- * Transactions for the user's wallet to send in order, each after the last has landed (an approval, then the trade),
- * or `demo: true` when the backend already applied the action.
- */
-export type TxEnvelope = { calls: Call[]; demo: boolean; hash?: string };
+/** A transaction for the user's wallet to sign (base64), or `demo: true` when the backend already applied it. */
+export type TxEnvelope = { tx: string | null; demo: boolean; lastValidBlockHeight?: number; signature?: string };
 
 export type LaunchRequest = {
   wallet: string;
@@ -247,8 +236,10 @@ export type LaunchRequest = {
   /** First buy, raw quote units ("0" for none). */
   initialBuy: string;
 };
-/** `mint` is the address the coin will have: it is fixed by the launcher's wallet before the launch is sent. */
-export type LaunchResponse = TxEnvelope & { mint: string };
+export type LaunchResponse = TxEnvelope & { mint: string; pool: string };
+
+/** Custom pairs: the launcher's wallet pays for a new quote's DBC config. */
+export type PairSetup = TxEnvelope & { config: string | null; rentLamports: string };
 
 export type SwapQuote = {
   side: SwapSide;
@@ -258,6 +249,7 @@ export type SwapQuote = {
   fee: string;
   feeBps: number;
   priceImpact: number;
+  venue: "dbc" | "damm";
 };
 export type SwapRequest = { wallet: string; side: SwapSide; amount: string; slippageBps: number };
 export type SwapResponse = TxEnvelope & { quote: SwapQuote };

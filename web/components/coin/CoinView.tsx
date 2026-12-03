@@ -1,7 +1,7 @@
 "use client";
 
 import { ArrowUpRight, Globe, Send } from "lucide-react";
-import { links } from "@eq/shared";
+import { explorer } from "@eq/shared";
 import { useRuntime } from "@/app/providers";
 import { CoinAvatar } from "@/components/CoinAvatar";
 import { CopyAddress } from "@/components/Copy";
@@ -45,7 +45,7 @@ function PositionStrip({ mint }: { mint: string }) {
 
 export function CoinView({ mint }: { mint: string }) {
   const { data: c, isLoading, error } = useCoin(mint);
-  const { demo } = useRuntime();
+  const { cluster, demo } = useRuntime();
 
   if (error)
     return (
@@ -61,6 +61,7 @@ export function CoinView({ mint }: { mint: string }) {
       </div>
     );
 
+  const ex = explorer(cluster);
   return (
     <div className="pt-6 sm:pt-8 pb-8 animate-fade-up">
       <div className="flex flex-col md:flex-row md:items-end justify-between gap-5">
@@ -76,15 +77,15 @@ export function CoinView({ mint }: { mint: string }) {
             <div className="flex items-center gap-3 mt-1.5 flex-wrap text-xs text-faint">
               <CopyAddress value={c.mint} />
               <span>·</span>
-              <span>by <span className="font-mono text-muted">{c.creator.slice(0, 6)}…{c.creator.slice(-4)}</span></span>
+              <span>by <span className="font-mono text-muted">{c.creator.slice(0, 4)}…{c.creator.slice(-4)}</span></span>
               <span>·</span>
               <span>{ago(c.createdAt)} ago</span>
               {c.website && <a href={c.website} target="_blank" rel="noreferrer" className="hover:text-fg"><Globe className="size-3.5" /></a>}
               {c.twitter && <a href={c.twitter} target="_blank" rel="noreferrer" className="hover:text-fg"><XLogo className="size-3" /></a>}
               {c.telegram && <a href={c.telegram} target="_blank" rel="noreferrer" className="hover:text-fg"><Send className="size-3.5" /></a>}
               {!demo && (
-                <a href={links.token(c.mint)} target="_blank" rel="noreferrer" className="inline-flex items-center gap-0.5 hover:text-fg">
-                  Montra <ArrowUpRight className="size-3" />
+                <a href={ex.token(c.mint)} target="_blank" rel="noreferrer" className="inline-flex items-center gap-0.5 hover:text-fg">
+                  Solscan <ArrowUpRight className="size-3" />
                 </a>
               )}
             </div>

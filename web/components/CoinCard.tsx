@@ -62,7 +62,7 @@ export function CoinCard({ c }: { c: CoinSummary }) {
       <div className="mt-3.5">
         {c.graduated ? (
           <div className="flex items-center gap-1.5 h-[18px] text-[11px] text-gold">
-            <GraduationCap className="size-3.5" /> Graduated
+            <GraduationCap className="size-3.5" /> Graduated · trading on DAMM v2
           </div>
         ) : (
           <div className="flex items-center gap-2.5">

@@ -4,9 +4,10 @@ import { ArrowRight } from "lucide-react";
 import { useRuntime } from "@/app/providers";
 import { BurnIcon, RefundIcon } from "@/components/icons";
 import { ButtonLink } from "@/components/ui";
+import { compact } from "@/lib/format";
 
 export function Hero() {
-  const { graduationMultiple } = useRuntime();
+  const { startMcapUsd, graduationMcapUsd } = useRuntime();
   return (
     <section className="relative pt-16 sm:pt-24 pb-10 sm:pb-14 text-center">
       <div className="pointer-events-none absolute inset-x-0 -top-16 h-[560px] hairline-grid fade-mask-b opacity-50 -z-10" />
@@ -18,8 +19,8 @@ export function Hero() {
           Losses get <span className="text-shield">refunded</span>.
         </h1>
         <p className="mx-auto mt-6 text-[15px] sm:text-base text-muted leading-relaxed max-w-[560px]">
-          Launch a coin paired with HYPE or a stock token. Every buy and sell pays 3%: half buys the coin back and burns it while traders are sitting
-          on profits they took out, half refunds traders&apos; losses, 100% with no cap.
+          Launch a coin on any pair. Every buy and sell pays 3%: half buys the coin back and burns it while traders are sitting on profits they took
+          out, half refunds traders&apos; losses, 100% with no cap.
         </p>
         <div className="mt-8 flex flex-wrap justify-center gap-3">
           <ButtonLink href="/launch" variant="primary" size="lg">
@@ -50,8 +51,7 @@ export function Hero() {
           </div>
         </div>
         <div className="mt-6 text-xs text-faint num">
-          On Elysium, through Montra: every coin&apos;s supply is locked in its pool from the first block, and it graduates at {graduationMultiple.toFixed(1)}× its
-          opening price.
+          Every coin starts at ${compact(startMcapUsd)} and graduates to Meteora DAMM v2 at ${compact(graduationMcapUsd)} market cap.
         </div>
       </div>
     </section>

@@ -2,7 +2,7 @@
 
 import { ArrowUpRight, Vault } from "lucide-react";
 import Link from "next/link";
-import { links } from "@eq/shared";
+import { explorer } from "@eq/shared";
 import { useRuntime } from "@/app/providers";
 import { CoinAvatar } from "@/components/CoinAvatar";
 import { CopyAddress } from "@/components/Copy";
@@ -14,11 +14,12 @@ import { BurnIcon, RefundIcon } from "@/components/icons";
 
 /** The one treasury wallet: every pool's fee claimer, the Equalizer's buyer and the insurance payer. */
 export function TreasuryView() {
-  const { treasury, demo } = useRuntime();
+  const { treasury, cluster, demo } = useRuntime();
   const { data: s } = useStats();
   const { data: coins } = useCoins({ sort: "volume", limit: 200 });
   const { data: burns } = useBurns();
   const { data: payouts } = usePayouts();
+  const ex = explorer(cluster);
 
   return (
     <div className="space-y-6">
@@ -33,14 +34,14 @@ export function TreasuryView() {
             <div className="mt-1 flex items-center gap-3 flex-wrap">
               {treasury ? <CopyAddress value={treasury} chars={8} className="text-sm text-fg" /> : <Skeleton className="h-5 w-72" />}
               {!demo && treasury && (
-                <a href={links.wallet(treasury)} target="_blank" rel="noreferrer" className="inline-flex items-center gap-0.5 text-xs text-faint hover:text-fg">
-                  Montra <ArrowUpRight className="size-3" />
+                <a href={ex.address(treasury)} target="_blank" rel="noreferrer" className="inline-flex items-center gap-0.5 text-xs text-faint hover:text-fg">
+                  Solscan <ArrowUpRight className="size-3" />
                 </a>
               )}
             </div>
             <div className="text-xs text-faint mt-1 max-w-xl">
               One wallet claims the fees of every pool, runs every coin&apos;s Equalizer and pays every refund. Each coin&apos;s money is accounted
-              separately in its own pair&apos;s asset.
+              separately in its own quote token.
             </div>
           </div>
         </div>

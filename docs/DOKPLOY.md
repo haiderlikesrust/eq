@@ -56,23 +56,10 @@ while true; do curl -s -o /dev/null -w '%{http_code} %{time_total}s\n' https://y
 
 The new container logs `standby: another server holds the lease`, then `leader: took over background work`.
 
-## Go live on Elysium
+## Go live on Solana
 
-Set `DEMO=` (empty) and `TREASURY_KEY` (a new EVM wallet's private key, with about 0.1 HYPE on Elysium for gas), and
-redeploy. Nothing else is needed: the RPC, Montra's contracts, the pairs and their prices need no keys. A wrong or
-missing key stops the new version from starting, so the update rolls back and the old version keeps running.
-
-To use an RPC of your own, set `RPC_URL`. The server reads through it, and sends through it too if it is a Montra
-RPC; with any other Elysium node the treasury's transactions still go through Montra's public RPC (the start log says
-which). Browsers and wallets keep using Montra's public RPC, so a key in the URL never leaves the server. It is
-checked at start: anything that isn't an Elysium RPC (a leftover Solana `RPC_URL`, say) stops the new version from
-starting, the same way a wrong key does.
-
-The real market keeps its own database (`elysium.db`), separate from the demo's. Launch one coin with a small first
-buy and watch a full claim → buyback → burn → refund cycle on the Treasury page before announcing anything.
-
-If a treasury transaction is on its way when you deploy, the new server waits for it to land before sending anything
-else: each one is written to the database before it is sent.
+Set `DEMO=` (empty), `CLUSTER=devnet`, `RPC_URL`, `TREASURY_KEY` (a new wallet's private key, funded with ~0.5 SOL),
+and redeploy. Run a full launch → trade → burn → refund cycle on devnet before switching to `mainnet-beta`.
 
 ## Rules
 

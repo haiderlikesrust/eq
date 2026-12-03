@@ -1,49 +1,60 @@
 import { COIN_DECIMALS, SUPPLY } from "@eq/shared";
 
 /**
- * A Montra pool's seed, in whole units. At launch the whole supply is placed in the coin's Uniswap v4 pool as one
- * position from the opening price up to the highest price the pool can express, and it is never taken out. With
- * liquidity L = supply·√p0, a buy of Δq quote moves √p by Δq / L and pays out L·Δ(1/√p) coins; a sale runs the same
- * line backwards and can't take the price under the opening. Half the supply is bought by 4x the opening price, and
- * each doubling of the price takes about 1.41x the buying of the one before. Graduation is a line on that same
- * position, not the end of it. The demo market trades on this; real pools do the same math on-chain and the indexer
- * reads their state.
+ * Single-segment bonding curve, in whole units. A Meteora DBC curve built with `buildCurveWithMarketCap` is
+ * concentrated liquidity L between the start and migration sqrt prices: Δquote = L·Δ√P and Δbase = L·Δ(1/√P), with L
+ * chosen so the coins sold on the curve plus the coins deposited into DAMM v2 at the migration price are the whole
+ * supply. The demo market trades on this; real pools do the same math on-chain and the indexer reads their state.
  */
 
 export const SUPPLY_RAW = BigInt(SUPPLY) * 10n ** BigInt(COIN_DECIMALS);
 
-export type CurveState = { sqrtPrice: number; liquidity: number; sqrtStart: number };
+export type CurveState = { sqrtPrice: number; liquidity: number; sqrtStart: number; sqrtMig: number };
 
-/** The seed for an opening market cap in whole quote units, and the line it graduates at. */
-export function seedFor(openingMcap: number, graduationTicks: number, supply = SUPPLY) {
-  const sqrtStart = Math.sqrt(openingMcap / supply);
-  const sqrtGrad = sqrtStart * 1.0001 ** (graduationTicks / 2);
-  const liquidity = supply * sqrtStart;
+/** The curve for a start and graduation market cap expressed in quote units. */
+export function curveFor(startMcapQuote: number, gradMcapQuote: number, supply = SUPPLY) {
+  const p0 = startMcapQuote / supply;
+  const pm = gradMcapQuote / supply;
+  const liquidity = (supply * Math.sqrt(p0) * pm) / (pm - p0);
   return {
-    sqrtStart,
-    sqrtGrad,
+    sqrtStart: Math.sqrt(p0),
+    sqrtMig: Math.sqrt(pm),
     liquidity,
-    /** Quote the pool has taken in when it graduates: (√multiple − 1) × the opening market cap. */
-    threshold: liquidity * (sqrtGrad - sqrtStart),
+    /** Quote held by the curve when it completes, whole quote units. */
+    threshold: liquidity * (Math.sqrt(pm) - Math.sqrt(p0)),
   };
 }
 
 export const priceOf = (sqrtPrice: number) => sqrtPrice * sqrtPrice;
 
-/** Quote the seed has taken in at a price: what a progress bar to graduation counts. */
-export const collected = (s: CurveState) => Math.max(0, s.liquidity * (s.sqrtPrice - s.sqrtStart));
-
-/** Buy with `quoteIn` whole units (after the fee). */
+/** Buy with `quoteIn` whole units (after fee). Before graduation the curve stops at the migration price. */
 export function curveBuy(s: CurveState, quoteIn: number) {
-  const next = s.sqrtPrice + quoteIn / s.liquidity;
-  return { out: s.liquidity * (1 / s.sqrtPrice - 1 / next), next };
+  let next = s.sqrtPrice + quoteIn / s.liquidity;
+  let used = quoteIn;
+  if (next > s.sqrtMig) {
+    next = s.sqrtMig;
+    used = (next - s.sqrtPrice) * s.liquidity;
+  }
+  const out = s.liquidity * (1 / s.sqrtPrice - 1 / next);
+  return { out, used, next };
 }
 
-/** Sell `baseIn` whole coins. The price can't fall below the opening price. */
+/** Sell `baseIn` whole coins. The price can't fall below the start price. */
 export function curveSell(s: CurveState, baseIn: number) {
   let next = 1 / (1 / s.sqrtPrice + baseIn / s.liquidity);
   if (next < s.sqrtStart) next = s.sqrtStart;
-  return { out: s.liquidity * (s.sqrtPrice - next), next };
+  const out = s.liquidity * (s.sqrtPrice - next);
+  return { out, next };
+}
+
+/** Constant product (the demo's stand-in for the DAMM v2 pool after graduation), whole units. */
+export function cpBuy(base: number, quote: number, quoteIn: number) {
+  const out = base - (base * quote) / (quote + quoteIn);
+  return { out, base: base - out, quote: quote + quoteIn };
+}
+export function cpSell(base: number, quote: number, baseIn: number) {
+  const out = quote - (base * quote) / (base + baseIn);
+  return { out, base: base + baseIn, quote: quote - out };
 }
 
 export const toRaw = (ui: number, decimals: number) => BigInt(Math.max(0, Math.floor(ui * 10 ** decimals)));
